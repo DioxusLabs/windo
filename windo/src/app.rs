@@ -59,7 +59,7 @@ const IME_IS_KEYBOARD: bool = cfg!(any(target_os = "android", target_os = "ios")
 ///
 /// winit has no interface to the on-screen keyboard other than enabling the input method. So
 /// [`Handler::take_keyboard_request`] disables and enables the input method on Android and iOS
-/// and does nothing elsewhere, and [`Handler::keyboard_changed`] is never called.
+/// and does nothing elsewhere, and [`Handler::keyboard_visibility_changed`] is never called.
 #[derive(Debug)]
 pub struct App<H> {
     handler: H,

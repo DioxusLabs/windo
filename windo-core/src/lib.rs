@@ -49,8 +49,12 @@ pub trait Handler: ApplicationHandler {
         None
     }
 
-    /// The on-screen keyboard of `window` appeared, went away or changed size, whether the
-    /// application or the user caused it.
+    /// The on-screen keyboard of `window` appeared or went away, whether the application or
+    /// the user caused it.
+    ///
+    /// This is also called while the keyboard stays visible, when its size and with it
+    /// [`KeyboardState::occluded`] changes: on rotation, or when the keyboard grows a
+    /// suggestion bar or is undocked.
     ///
     /// [`KeyboardState::occluded`] is in the window's surface coordinates, in physical pixels.
     /// An application that scrolls its document out from under the keyboard reports that as
@@ -58,7 +62,7 @@ pub trait Handler: ApplicationHandler {
     /// as for any other scroll.
     ///
     /// Only backends that know about the keyboard call this.
-    fn keyboard_changed(
+    fn keyboard_visibility_changed(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         window: WindowId,
@@ -148,13 +152,13 @@ macro_rules! forward_handler {
                 (**self).take_keyboard_request(window)
             }
 
-            fn keyboard_changed(
+            fn keyboard_visibility_changed(
                 &mut self,
                 event_loop: &dyn ActiveEventLoop,
                 window: WindowId,
                 keyboard: KeyboardState,
             ) {
-                (**self).keyboard_changed(event_loop, window, keyboard);
+                (**self).keyboard_visibility_changed(event_loop, window, keyboard);
             }
 
             fn window(&self, window: WindowId) -> Option<&dyn Window> {

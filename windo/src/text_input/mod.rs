@@ -11,7 +11,7 @@
 //! The on-screen keyboard follows the document. An application can dismiss and show it while
 //! the document keeps focus with
 //! [`Handler::take_keyboard_request`](crate::Handler::take_keyboard_request), and is told where
-//! it is by [`Handler::keyboard_changed`](crate::Handler::keyboard_changed).
+//! it is by [`Handler::keyboard_visibility_changed`](crate::Handler::keyboard_visibility_changed).
 //!
 //! On backends with a push-model interface (X11 and Wayland, and for now every other backend)
 //! [`App`](crate::App) translates between the two, and needs

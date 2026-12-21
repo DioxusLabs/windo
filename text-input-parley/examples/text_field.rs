@@ -333,7 +333,12 @@ impl Handler for App {
         self.keyboard_request.take()
     }
 
-    fn keyboard_changed(&mut self, _: &dyn ActiveEventLoop, _: WindowId, keyboard: KeyboardState) {
+    fn keyboard_visibility_changed(
+        &mut self,
+        _: &dyn ActiveEventLoop,
+        _: WindowId,
+        keyboard: KeyboardState,
+    ) {
         // An application with a scrolling document would move the caret out of
         // `keyboard.occluded` here.
         if std::env::var_os("TEXT_FIELD_LOG").is_some() {

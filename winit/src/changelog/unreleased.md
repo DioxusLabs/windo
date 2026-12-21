@@ -52,9 +52,9 @@ changelog entry.
   `winit-core`. `windo::Handler` extends `ApplicationHandler` and is run with `windo::run_app()`
   or wrapped in `windo::App`. The first extension is `windo::text_input`: text input through a
   `TextInputClient` instead of `WindowEvent::Ime` and `Window::request_ime_update()`.
-- Add `windo::Handler::take_keyboard_request()` and `keyboard_changed()`, to show and hide the
-  on-screen keyboard while a text input document keeps focus, and to learn what part of the window
-  the keyboard covers.
+- Add `windo::Handler::take_keyboard_request()` and `keyboard_visibility_changed()`, to show and
+  hide the on-screen keyboard while a text input document keeps focus, and to learn what part of
+  the window the keyboard covers.
 
 ### Fixed
 
