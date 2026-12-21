@@ -359,6 +359,8 @@ impl AppState {
                     change.reset |= matches!(update, TextInputUpdate::Reset);
                 }
             }
+            // There is no on-screen keyboard to show or hide.
+            while app.take_keyboard_request(id).is_some() {}
             changes.push((id, change));
         }
     }
