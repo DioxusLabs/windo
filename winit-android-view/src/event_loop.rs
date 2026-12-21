@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use android_view::jni::JNIEnv;
 use android_view::jni::sys::{jint, jlong};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
-    CallbackCtx, Configuration, Context, InputConnection, KeyEvent, MotionEvent, Rect,
+    CallbackCtx, Configuration, Context, EditorInfo, InputConnection, KeyEvent, MotionEvent, Rect,
     SurfaceHolder, View, ViewPeer, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
@@ -28,7 +29,9 @@ use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
 use winit_core::window::{self, Theme, Window as CoreWindow, WindowAttributes};
 
 use crate::keycodes::{self, KeyMapChar};
+use crate::text_input::{self, Change, Connection, TextInput};
 use crate::window::{GLOBAL_WINDOW, Requests, Shared, Window};
+use text_input_client::TextInputClient;
 use windo_core::{Handler, Plain};
 
 /// `View.VISIBLE`
@@ -147,7 +150,15 @@ impl EventLoop {
     /// Registers the application and returns immediately, for code written against
     /// `winit::event_loop::EventLoop::run_app`.
     pub fn run_app(self, app: Box<dyn ApplicationHandler>) -> Result<(), EventLoopError> {
-        self.register_app(Plain(app));
+        self.run_handler(Box::new(Plain(app)))
+    }
+
+    /// Like [`EventLoop::run_app`], for a [`Handler`].
+    ///
+    /// While the handler returns a text input document for the window, the soft keyboard is
+    /// shown and the input method reads and edits that document through an `InputConnection`.
+    pub fn run_handler(self, app: Box<dyn Handler>) -> Result<(), EventLoopError> {
+        self.register_app(app);
         Ok(())
     }
 
@@ -328,6 +339,8 @@ impl rwh_06::HasDisplayHandle for OwnedDisplayHandle {
 /// through the same code either way.
 struct Unregistered;
 
+impl Handler for Unregistered {}
+
 impl ApplicationHandler for Unregistered {
     fn can_create_surfaces(&mut self, _: &dyn CoreActiveEventLoop) {}
 
@@ -364,6 +377,8 @@ struct Peer {
     primary_pointer: Option<FingerId>,
     combining_accent: Option<char>,
     ignore_volume_keys: bool,
+    text_input: TextInput,
+    show_soft_input_on_wake_up: bool,
 }
 
 impl Peer {
@@ -384,6 +399,8 @@ impl Peer {
             primary_pointer: None,
             combining_accent: None,
             ignore_volume_keys: true,
+            text_input: TextInput::default(),
+            show_soft_input_on_wake_up: false,
         }
     }
 
@@ -406,7 +423,7 @@ impl Peer {
     fn iteration<'local>(
         &mut self,
         ctx: &mut CallbackCtx<'local>,
-        f: impl FnOnce(&mut Self, &mut CallbackCtx<'local>, &mut dyn ApplicationHandler),
+        f: impl FnOnce(&mut Self, &mut CallbackCtx<'local>, &mut dyn Handler),
     ) {
         let app = if self.exited { None } else { self.app.borrow_mut().take() };
         let Some(mut app) = app else {
@@ -440,12 +457,21 @@ impl Peer {
         app.about_to_wait(&self.active);
 
         if self.active.exiting() {
+            self.text_input.poll(None).apply(ctx);
             if self.has_surface {
                 app.destroy_surfaces(&self.active);
             }
             drop(app);
             self.exited = true;
         } else {
+            let change = self.text_input.poll(app.text_input(GLOBAL_WINDOW));
+            if change.shows() {
+                // The request is ignored if the window is only just being focused, before the
+                // input method is serving the view, so it is repeated after this callback.
+                self.show_soft_input_on_wake_up = true;
+                self.active.shared.view.wake_up();
+            }
+            change.apply(ctx);
             *self.app.borrow_mut() = Some(app);
         }
 
@@ -522,6 +548,12 @@ impl Peer {
             state.has_focus = has_focus;
             drop(state);
             if changed {
+                // Android ends the composition when the view stops being the one served by
+                // the input method.
+                if !has_focus && let Some(client) = app.text_input(GLOBAL_WINDOW) {
+                    this.text_input
+                        .edit(client, |client| Connection(client).finish_composing_text());
+                }
                 app.window_event(
                     &this.active,
                     GLOBAL_WINDOW,
@@ -633,10 +665,12 @@ impl Peer {
         let combined = match self.combining_accent.take() {
             Some(accent) => {
                 let combined = env
-                    .call_static_method("android/view/KeyCharacterMap", "getDeadChar", "(II)I", &[
-                        (accent as jint).into(),
-                        (unicode as jint).into(),
-                    ])
+                    .call_static_method(
+                        "android/view/KeyCharacterMap",
+                        "getDeadChar",
+                        "(II)I",
+                        &[(accent as jint).into(), (unicode as jint).into()],
+                    )
                     .unwrap()
                     .i()
                     .unwrap();
@@ -768,6 +802,10 @@ impl ViewPeer for Peer {
                 app.window_event(&this.active, GLOBAL_WINDOW, event);
             }
         });
+        // Like a tap on Android's own text fields, a tap brings the soft keyboard back.
+        if action == MotionAction::Up && self.text_input.is_active() {
+            Change::show().apply(ctx);
+        }
         true
     }
 
@@ -898,12 +936,201 @@ impl ViewPeer for Peer {
     /// Runs for `EventLoopProxy::wake_up`, and for `Window` requests made outside of a callback.
     fn wake_up(&mut self, ctx: &mut CallbackCtx) {
         self.iteration(ctx, |_, _, _| {});
+        if std::mem::take(&mut self.show_soft_input_on_wake_up) && self.text_input.is_active() {
+            Change::show().apply(ctx);
+        }
     }
 
     fn as_input_connection(&mut self) -> Option<&mut dyn InputConnection> {
-        // SEAM (IME track): return an adapter from `OurHandler::text_input()` to
-        // `android_view::InputConnection` here. Without an input connection the soft keyboard
-        // can still be shown, and delivers key events.
-        None
+        // Without an input connection the soft keyboard can still be shown, and delivers key
+        // events.
+        self.read(|_, _| ()).is_some().then_some(self as &mut dyn InputConnection)
+    }
+}
+
+impl Peer {
+    /// Reads from the application's text input document, outside of an iteration.
+    fn read<R>(
+        &mut self,
+        f: impl FnOnce(&mut TextInput, &mut dyn TextInputClient) -> R,
+    ) -> Option<R> {
+        let mut app = self.app.try_borrow_mut().ok()?;
+        let client = app.as_mut()?.text_input(GLOBAL_WINDOW)?;
+        Some(f(&mut self.text_input, client))
+    }
+
+    /// Runs an edit by the input method as an iteration, so that the application gets to react
+    /// to it in `about_to_wait`, and the resulting selection is reported.
+    fn edit<R>(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        f: impl FnOnce(&mut TextInput, &mut dyn TextInputClient) -> R,
+    ) -> Option<R> {
+        let mut result = None;
+        self.iteration(ctx, |this, _ctx, app| {
+            if let Some(client) = app.text_input(GLOBAL_WINDOW) {
+                result = Some(f(&mut this.text_input, client));
+            }
+        });
+        result
+    }
+
+    fn edit_connection(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        f: impl FnOnce(&mut Connection<'_>),
+    ) -> bool {
+        self.edit(ctx, |text_input, client| {
+            text_input.edit(client, |client| f(&mut Connection(client)))
+        })
+        .is_some()
+    }
+}
+
+impl InputConnection for Peer {
+    fn on_create_input_connection<'local>(
+        &mut self,
+        ctx: &mut CallbackCtx<'local>,
+        out_attrs: &EditorInfo<'local>,
+    ) {
+        tracing::debug!("onCreateInputConnection()");
+        let env = &mut ctx.env;
+        self.read(|text_input, client| text_input.connection_created(env, client, out_attrs));
+    }
+
+    fn text_before_cursor<'slf>(
+        &'slf mut self,
+        _ctx: &mut CallbackCtx,
+        n: jint,
+    ) -> Option<Cow<'slf, str>> {
+        tracing::debug!("getTextBeforeCursor({n})");
+        text_input::owned(self.read(|_, client| Connection(client).text_before_cursor(n)))
+    }
+
+    fn text_after_cursor<'slf>(
+        &'slf mut self,
+        _ctx: &mut CallbackCtx,
+        n: jint,
+    ) -> Option<Cow<'slf, str>> {
+        tracing::debug!("getTextAfterCursor({n})");
+        text_input::owned(self.read(|_, client| Connection(client).text_after_cursor(n)))
+    }
+
+    fn selected_text<'slf>(&'slf mut self, _ctx: &mut CallbackCtx) -> Option<Cow<'slf, str>> {
+        tracing::debug!("getSelectedText()");
+        text_input::owned(self.read(|_, client| Connection(client).selected_text()).flatten())
+    }
+
+    fn cursor_caps_mode(&mut self, ctx: &mut CallbackCtx, req_modes: u32) -> u32 {
+        tracing::debug!("getCursorCapsMode({req_modes:#x})");
+        let env = &mut ctx.env;
+        self.read(|_, client| Connection(client).cursor_caps_mode(env, req_modes)).unwrap_or(0)
+    }
+
+    fn delete_surrounding_text(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        before_length: jint,
+        after_length: jint,
+    ) -> bool {
+        tracing::debug!("deleteSurroundingText({before_length}, {after_length})");
+        self.edit_connection(ctx, |c| c.delete_surrounding_text(before_length, after_length))
+    }
+
+    fn delete_surrounding_text_in_code_points(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        before_length: jint,
+        after_length: jint,
+    ) -> bool {
+        tracing::debug!("deleteSurroundingTextInCodePoints({before_length}, {after_length})");
+        self.edit_connection(ctx, |c| {
+            c.delete_surrounding_text_in_code_points(before_length, after_length)
+        })
+    }
+
+    fn set_composing_text(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        text: &str,
+        new_cursor_position: jint,
+    ) -> bool {
+        tracing::debug!("setComposingText({text:?}, {new_cursor_position})");
+        self.edit_connection(ctx, |c| c.set_composing_text(text, new_cursor_position))
+    }
+
+    fn set_composing_region(&mut self, ctx: &mut CallbackCtx, start: jint, end: jint) -> bool {
+        tracing::debug!("setComposingRegion({start}, {end})");
+        self.edit_connection(ctx, |c| c.set_composing_region(start, end))
+    }
+
+    fn finish_composing_text(&mut self, ctx: &mut CallbackCtx) -> bool {
+        tracing::debug!("finishComposingText()");
+        self.edit_connection(ctx, |c| c.finish_composing_text())
+    }
+
+    fn commit_text(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        text: &str,
+        new_cursor_position: jint,
+    ) -> bool {
+        tracing::debug!("commitText({text:?}, {new_cursor_position})");
+        self.edit_connection(ctx, |c| c.commit_text(text, new_cursor_position))
+    }
+
+    fn set_selection(&mut self, ctx: &mut CallbackCtx, start: jint, end: jint) -> bool {
+        tracing::debug!("setSelection({start}, {end})");
+        self.edit_connection(ctx, |c| c.set_selection(start, end))
+    }
+
+    fn perform_editor_action(&mut self, ctx: &mut CallbackCtx, editor_action: jint) -> bool {
+        tracing::debug!("performEditorAction({editor_action})");
+        let mut handled = false;
+        self.edit_connection(ctx, |c| handled = c.perform_editor_action(editor_action));
+        handled
+    }
+
+    fn perform_context_menu_action(&mut self, ctx: &mut CallbackCtx, id: jint) -> bool {
+        tracing::debug!("performContextMenuAction({id:#x})");
+        let mut handled = false;
+        self.edit_connection(ctx, |c| handled = c.perform_context_menu_action(id));
+        handled
+    }
+
+    fn begin_batch_edit(&mut self, _ctx: &mut CallbackCtx) -> bool {
+        tracing::debug!("beginBatchEdit()");
+        self.read(|text_input, client| text_input.begin_batch(client)).is_some()
+    }
+
+    fn end_batch_edit(&mut self, ctx: &mut CallbackCtx) -> bool {
+        tracing::debug!("endBatchEdit()");
+        self.edit(ctx, |text_input, client| text_input.end_batch(client)).unwrap_or(false)
+    }
+
+    fn send_key_event<'local>(
+        &mut self,
+        ctx: &mut CallbackCtx<'local>,
+        event: &KeyEvent<'local>,
+    ) -> bool {
+        tracing::debug!("sendKeyEvent()");
+        let key_code = event.key_code(&mut ctx.env);
+        self.on_key_event(ctx, key_code, event)
+    }
+
+    fn request_cursor_updates(
+        &mut self,
+        _ctx: &mut CallbackCtx,
+        _cursor_update_mode: jint,
+    ) -> bool {
+        tracing::debug!("requestCursorUpdates({_cursor_update_mode})");
+        false
+    }
+
+    fn close_connection(&mut self, ctx: &mut CallbackCtx) {
+        tracing::debug!("closeConnection()");
+        if self.text_input.connection_closed() && self.text_input.is_active() {
+            self.edit_connection(ctx, |c| c.finish_composing_text());
+        }
     }
 }
