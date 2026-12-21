@@ -23,7 +23,9 @@ dpi.workspace = true
 libc = "0.2"
 rwh_06.workspace = true
 smol_str.workspace = true
+text-input-client.workspace = true
 tracing.workspace = true
+windo-core.workspace = true
 winit-core.workspace = true
 
 [package.metadata.docs.rs]

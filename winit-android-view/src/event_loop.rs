@@ -29,7 +29,7 @@ use winit_core::window::{self, Theme, Window as CoreWindow, WindowAttributes};
 
 use crate::keycodes::{self, KeyMapChar};
 use crate::window::{GLOBAL_WINDOW, Requests, Shared, Window};
-use crate::{OurHandler, Plain};
+use windo_core::{Handler, Plain};
 
 /// `View.VISIBLE`
 const VISIBLE: jint = 0;
@@ -39,7 +39,7 @@ const COMBINING_ACCENT: u32 = 0x8000_0000;
 /// `KeyCharacterMap.COMBINING_ACCENT_MASK`
 const COMBINING_ACCENT_MASK: u32 = 0x7fff_ffff;
 
-type AppSlot = Rc<RefCell<Option<Box<dyn OurHandler>>>>;
+type AppSlot = Rc<RefCell<Option<Box<dyn Handler>>>>;
 
 fn scale_factor<'local>(env: &mut JNIEnv<'local>, context: &Context<'local>) -> f64 {
     let resources = context.resources(env);
@@ -112,7 +112,7 @@ impl EventLoop {
     /// `newViewPeer`.
     ///
     /// Plain winit `ApplicationHandler`s need to be wrapped in [`Plain`].
-    pub fn register_app(self, app: impl OurHandler + 'static) -> jlong {
+    pub fn register_app(self, app: impl Handler + 'static) -> jlong {
         *self.app.borrow_mut() = Some(Box::new(app));
         self.peer
     }
@@ -169,7 +169,7 @@ pub fn register_app<'local>(
     env: &mut JNIEnv<'local>,
     view: &View<'local>,
     context: &Context<'local>,
-    app: impl OurHandler + 'static,
+    app: impl Handler + 'static,
 ) -> jlong {
     EventLoop::new(env, view, context).register_app(app)
 }

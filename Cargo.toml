@@ -16,6 +16,8 @@ version = "0.31.0-beta.5"
 [workspace.dependencies]
 # Workspace dependencies.
 # `winit` has no version here to allow using it in dev deps for docs.
+text-input-client = { version = "0.1.0", path = "text-input-client" }
+windo-core = { version = "0.1.0", path = "windo-core" }
 winit = { path = "winit" }
 winit-android = { version = "=0.31.0-beta.5", path = "winit-android" }
 winit-android-view = { path = "winit-android-view" }

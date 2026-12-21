@@ -60,109 +60,12 @@ mod keycodes;
 mod window;
 
 pub use android_view;
+pub use windo_core::{Handler, Plain};
 pub use winit_core;
-use winit_core::application::ApplicationHandler;
-use winit_core::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
-use winit_core::event_loop::ActiveEventLoop as CoreActiveEventLoop;
-use winit_core::window::{Window as CoreWindow, WindowId};
+use winit_core::window::Window as CoreWindow;
 
 pub use crate::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy, register_app};
 pub use crate::window::Window;
-
-/// The handler trait this backend drives: winit's [`ApplicationHandler`] plus the extra
-/// functionality that winit does not (yet) expose.
-///
-/// The name is a placeholder.
-///
-/// A blanket impl for all `ApplicationHandler`s is not possible without specialization, so plain
-/// winit applications are wrapped in [`Plain`], and applications that want the extended
-/// functionality implement this trait themselves.
-pub trait OurHandler: ApplicationHandler {
-    // SEAM (IME track): the pull-model text input client is exposed here, and the backend's
-    // `ViewPeer::as_input_connection` (see `event_loop.rs`) adapts it to
-    // `android_view::InputConnection`:
-    //
-    // fn text_input(&mut self, window: WindowId) -> Option<&mut dyn TextInputClient> {
-    //     None
-    // }
-}
-
-/// Adapts a plain winit [`ApplicationHandler`] to [`OurHandler`], with all of the extended
-/// functionality left at its defaults.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Plain<A>(pub A);
-
-impl<A: ApplicationHandler> OurHandler for Plain<A> {}
-
-#[deny(clippy::missing_trait_methods)]
-impl<A: ApplicationHandler> ApplicationHandler for Plain<A> {
-    #[inline]
-    fn new_events(&mut self, event_loop: &dyn CoreActiveEventLoop, cause: StartCause) {
-        self.0.new_events(event_loop, cause);
-    }
-
-    #[inline]
-    fn resumed(&mut self, event_loop: &dyn CoreActiveEventLoop) {
-        self.0.resumed(event_loop);
-    }
-
-    #[inline]
-    fn can_create_surfaces(&mut self, event_loop: &dyn CoreActiveEventLoop) {
-        self.0.can_create_surfaces(event_loop);
-    }
-
-    #[inline]
-    fn proxy_wake_up(&mut self, event_loop: &dyn CoreActiveEventLoop) {
-        self.0.proxy_wake_up(event_loop);
-    }
-
-    #[inline]
-    fn window_event(
-        &mut self,
-        event_loop: &dyn CoreActiveEventLoop,
-        window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        self.0.window_event(event_loop, window_id, event);
-    }
-
-    #[inline]
-    fn device_event(
-        &mut self,
-        event_loop: &dyn CoreActiveEventLoop,
-        device_id: Option<DeviceId>,
-        event: DeviceEvent,
-    ) {
-        self.0.device_event(event_loop, device_id, event);
-    }
-
-    #[inline]
-    fn about_to_wait(&mut self, event_loop: &dyn CoreActiveEventLoop) {
-        self.0.about_to_wait(event_loop);
-    }
-
-    #[inline]
-    fn suspended(&mut self, event_loop: &dyn CoreActiveEventLoop) {
-        self.0.suspended(event_loop);
-    }
-
-    #[inline]
-    fn destroy_surfaces(&mut self, event_loop: &dyn CoreActiveEventLoop) {
-        self.0.destroy_surfaces(event_loop);
-    }
-
-    #[inline]
-    fn memory_warning(&mut self, event_loop: &dyn CoreActiveEventLoop) {
-        self.0.memory_warning(event_loop);
-    }
-
-    #[inline]
-    fn macos_handler(
-        &mut self,
-    ) -> Option<&mut dyn winit_core::application::macos::ApplicationHandlerExtMacOS> {
-        self.0.macos_handler()
-    }
-}
 
 /// Additional methods on winit's `Window` that are specific to this backend.
 pub trait WindowExtAndroidView {
