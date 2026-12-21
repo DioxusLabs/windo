@@ -114,6 +114,8 @@ objc2-foundation = { workspace = true, features = [
     "NSURL",
     "NSValue",
 ] }
+text-input-client.workspace = true
+windo-core.workspace = true
 winit-common = { workspace = true, features = [
     "core-foundation",
     "event-handler",

@@ -5,16 +5,24 @@ use winit_core::application::ApplicationHandler;
 
 /// A helper type for storing a reference to `ApplicationHandler`, allowing interior mutable access
 /// to it within the execution of a closure.
-#[derive(Default)]
-pub struct EventHandler {
+///
+/// `H` is the handler trait object stored. It is `dyn ApplicationHandler` unless the backend
+/// accepts an extension of it.
+pub struct EventHandler<H: ?Sized = dyn ApplicationHandler> {
     /// This can be in the following states:
     /// - Not registered by the event loop, or terminated (None).
     /// - Present (Some(handler)).
     /// - Currently executing the handler / in use (RefCell borrowed).
-    inner: RefCell<Option<Box<dyn ApplicationHandler + 'static>>>,
+    inner: RefCell<Option<Box<H>>>,
 }
 
-impl fmt::Debug for EventHandler {
+impl<H: ?Sized> Default for EventHandler<H> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<H: ?Sized> fmt::Debug for EventHandler<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = match self.inner.try_borrow().as_deref() {
             Ok(Some(_)) => "<available>",
@@ -26,10 +34,6 @@ impl fmt::Debug for EventHandler {
 }
 
 impl EventHandler {
-    pub fn new() -> Self {
-        Self { inner: RefCell::new(None) }
-    }
-
     /// Set the event loop handler for the duration of the given closure.
     ///
     /// This is similar to using the `scoped-tls` or `scoped-tls-hkt` crates
@@ -43,16 +47,29 @@ impl EventHandler {
         // SAFETY: We extend the lifetime of the handler here so that we can
         // store it in `EventHandler`'s `RefCell`.
         //
-        // This is sound, since we make sure to unset the handler again at the
-        // end of this function, and as such the lifetime isn't actually
-        // extended beyond `'handler`.
+        // This is sound, since `set_static` unsets the handler again before
+        // it returns, and as such the lifetime isn't actually extended beyond
+        // `'handler`.
         let handler = unsafe {
             mem::transmute::<
                 Box<dyn ApplicationHandler + 'handler>,
                 Box<dyn ApplicationHandler + 'static>,
             >(app)
         };
+        self.set_static(handler, closure)
+    }
+}
 
+impl<H: ?Sized> EventHandler<H> {
+    pub fn new() -> Self {
+        Self { inner: RefCell::new(None) }
+    }
+
+    /// Set the event loop handler for the duration of the given closure.
+    ///
+    /// The handler is dropped before this returns, also when unwinding. A caller that has a
+    /// handler with a shorter lifetime may therefore extend its lifetime to pass it here.
+    pub fn set_static<R>(&self, handler: Box<H>, closure: impl FnOnce() -> R) -> R {
         match self.inner.try_borrow_mut().as_deref_mut() {
             Ok(Some(_)) => {
                 unreachable!("tried to set handler while another was already set");
@@ -65,9 +82,9 @@ impl EventHandler {
             },
         }
 
-        struct ClearOnDrop<'a>(&'a EventHandler);
+        struct ClearOnDrop<'a, H: ?Sized>(&'a EventHandler<H>);
 
-        impl Drop for ClearOnDrop<'_> {
+        impl<H: ?Sized> Drop for ClearOnDrop<'_, H> {
             fn drop(&mut self) {
                 match self.0.inner.try_borrow_mut().as_deref_mut() {
                     Ok(data @ Some(_)) => {
@@ -116,7 +133,7 @@ impl EventHandler {
         matches!(self.inner.try_borrow().as_deref(), Ok(Some(_)))
     }
 
-    pub fn handle(&self, callback: impl FnOnce(&mut (dyn ApplicationHandler + '_))) {
+    pub fn handle(&self, callback: impl FnOnce(&mut H)) {
         match self.inner.try_borrow_mut().as_deref_mut() {
             Ok(Some(user_app)) => {
                 // It is important that we keep the reference borrowed here,
@@ -137,6 +154,15 @@ impl EventHandler {
                 // Prevent re-entrancy.
                 panic!("tried to handle event while another event is currently being handled");
             },
+        }
+    }
+
+    /// Like [`handle`](Self::handle), but does nothing and returns `None` if no handler is set
+    /// or it is in use.
+    pub fn try_handle<R>(&self, callback: impl FnOnce(&mut H) -> R) -> Option<R> {
+        match self.inner.try_borrow_mut().as_deref_mut() {
+            Ok(Some(user_app)) => Some(callback(&mut **user_app)),
+            _ => None,
         }
     }
 

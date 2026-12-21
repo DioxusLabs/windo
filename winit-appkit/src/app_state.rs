@@ -2,7 +2,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dispatch2::MainThreadBound;
@@ -10,6 +10,8 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_foundation::NSNotification;
+use text_input_client::{TextInputClient, TextInputUpdate, UpdateQueue};
+use windo_core::Handler;
 use winit_common::core_foundation::{EventLoopProxy, MainRunLoop};
 use winit_common::event_handler::EventHandler;
 use winit_core::application::ApplicationHandler;
@@ -32,7 +34,7 @@ pub(super) struct AppState {
     activate_ignoring_other_apps: bool,
     run_loop: MainRunLoop,
     event_loop_proxy: Arc<EventLoopProxy>,
-    event_handler: EventHandler,
+    event_handler: EventHandler<dyn Handler>,
     stop_on_launch: Cell<bool>,
     stop_before_wait: Cell<bool>,
     stop_after_wait: Cell<bool>,
@@ -49,6 +51,9 @@ pub(super) struct AppState {
     wait_timeout: Cell<Option<Instant>>,
     pending_redraw: RefCell<Vec<WindowId>>,
     windows: RefCell<HashMap<WindowId, MainThreadBound<Weak<WindowDelegate>>>>,
+    /// What each window was told through `windo_core::Window::send_ime_update` and its view
+    /// has not heard of yet.
+    text_input_updates: RefCell<HashMap<WindowId, Arc<Mutex<UpdateQueue>>>>,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -90,6 +95,7 @@ impl AppState {
             start_time: Cell::new(None),
             wait_timeout: Cell::new(None),
             windows: Default::default(),
+            text_input_updates: Default::default(),
             pending_redraw: RefCell::new(vec![]),
         });
 
@@ -112,10 +118,30 @@ impl AppState {
         self.windows.borrow_mut().get(&id)?.get_on_main(move |delegate| delegate.load().map(func))
     }
 
-    pub fn register_window(&self, window: &Retained<WindowDelegate>, mtm: MainThreadMarker) {
+    pub fn register_window(
+        &self,
+        window: &Retained<WindowDelegate>,
+        text_input_updates: Arc<Mutex<UpdateQueue>>,
+        mtm: MainThreadMarker,
+    ) {
         let id = window.id();
         let window_downgraded = Weak::from_retained(window);
         self.windows.borrow_mut().insert(id, MainThreadBound::new(window_downgraded, mtm));
+        self.text_input_updates.borrow_mut().insert(id, text_input_updates);
+    }
+
+    /// Take what the window was told changed in its text input document: whether anything
+    /// did, and whether the document was reset.
+    pub fn take_text_input_updates(&self, id: WindowId) -> (bool, bool) {
+        let (mut changed, mut reset) = (false, false);
+        if let Some(updates) = self.text_input_updates.borrow().get(&id) {
+            let mut updates = updates.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            while let Some(update) = updates.pop() {
+                changed = true;
+                reset |= matches!(update, TextInputUpdate::Reset);
+            }
+        }
+        (changed, reset)
     }
 
     // NOTE: This notification will, globally, only be emitted once,
@@ -185,10 +211,15 @@ impl AppState {
     /// of the given closure.
     pub fn set_event_handler<R>(
         &self,
-        handler: &mut dyn ApplicationHandler,
+        handler: &mut dyn Handler,
         closure: impl FnOnce() -> R,
     ) -> R {
-        self.event_handler.set(Box::new(handler), closure)
+        let handler: Box<dyn Handler + '_> = Box::new(handler);
+        // SAFETY: `set_static` drops the handler before it returns, so it does not outlive the
+        // borrow that it holds.
+        let handler =
+            unsafe { mem::transmute::<Box<dyn Handler + '_>, Box<dyn Handler + 'static>>(handler) };
+        self.event_handler.set_static(handler, closure)
     }
 
     pub fn event_loop_proxy(&self) -> &Arc<EventLoopProxy> {
@@ -320,7 +351,46 @@ impl AppState {
         callback: impl FnOnce(&mut dyn ApplicationHandler, &ActiveEventLoop),
     ) {
         let event_loop = ActiveEventLoop { app_state: Rc::clone(self), mtm: self.mtm };
-        self.event_handler.handle(|app| callback(app, &event_loop));
+        let mut changes = Vec::new();
+        self.event_handler.handle(|app| {
+            callback(app, &event_loop);
+            self.poll_text_input(app, &mut changes);
+        });
+
+        // The views are told once the handler is free again, since the input context may call
+        // back into the document.
+        for (id, change) in changes {
+            let delegate = self.windows.borrow().get(&id).and_then(|w| w.get(self.mtm).load());
+            if let Some(delegate) = delegate {
+                delegate.view().text_input_changed(change);
+            }
+        }
+    }
+
+    /// Collect what the application did to each window's text input document.
+    fn poll_text_input(
+        &self,
+        app: &mut dyn Handler,
+        changes: &mut Vec<(WindowId, TextInputChange)>,
+    ) {
+        let ids: Vec<WindowId> = self.windows.borrow().keys().copied().collect();
+        for id in ids {
+            let (changed, reset) = self.take_text_input_updates(id);
+            let active = app.text_input(id).is_some();
+            changes.push((id, TextInputChange { active, changed, reset }));
+        }
+    }
+
+    /// Run `callback` on the window's text input document.
+    ///
+    /// Returns `None` if the window has no document, or if the handler is in use: the system
+    /// asked for the document from within one of the application's callbacks.
+    pub fn with_text_input<R>(
+        &self,
+        window_id: WindowId,
+        callback: impl FnOnce(&mut dyn TextInputClient) -> R,
+    ) -> Option<R> {
+        self.event_handler.try_handle(|app| app.text_input(window_id).map(callback)).flatten()
     }
 
     /// dispatch `NewEvents(Init)` + `Resumed`
@@ -410,6 +480,17 @@ impl AppState {
             .find_map(|(id, window)| window.get(mtm).load()?.has_focus().then_some(*id))
             .or_else(|| windows.iter().find_map(|(id, window)| window.get(mtm).load().map(|_| *id)))
     }
+}
+
+/// What happened to a window's text input document during a handler callback.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct TextInputChange {
+    /// The handler has a document for the window.
+    pub active: bool,
+    /// The window was sent an update.
+    pub changed: bool,
+    /// The window was sent [`TextInputUpdate::Reset`].
+    pub reset: bool,
 }
 
 /// Returns the minimum `Option<Instant>`, taking into account that `None`
