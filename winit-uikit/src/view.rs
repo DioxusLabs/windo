@@ -1,5 +1,5 @@
 #![allow(clippy::unnecessary_cast)]
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use dpi::PhysicalPosition;
 use objc2::rc::Retained;
@@ -22,6 +22,7 @@ use winit_core::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, P
 use winit_core::window::WindowId;
 
 use super::app_state::{self, EventWrapper};
+use super::text_input::{TextInputChange, WinitTextInput};
 
 #[derive(Debug)]
 pub struct WinitViewState {
@@ -37,6 +38,11 @@ pub struct WinitViewState {
 
     primary_finger: Cell<Option<FingerId>>,
     fingers: Cell<u8>,
+
+    /// The responder for the system's text input, once the handler had a document.
+    text_input: OnceCell<Retained<WinitTextInput>>,
+    /// The handler has a text input document for this window.
+    text_input_active: Cell<bool>,
 }
 
 define_class!(
@@ -366,6 +372,9 @@ impl WinitView {
 
             primary_finger: Cell::new(None),
             fingers: Cell::new(0),
+
+            text_input: OnceCell::new(),
+            text_input_active: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
 
@@ -384,6 +393,42 @@ impl WinitView {
     /// presented inside its parent's `UIWindow`.
     pub(crate) fn id(&self) -> WindowId {
         WindowId::from_raw(self as *const Self as usize)
+    }
+
+    /// Whether the handler had a text input document for this window when it was last asked.
+    pub(crate) fn text_input_active(&self) -> bool {
+        self.ivars().text_input_active.get()
+    }
+
+    /// The handler's text input document for this window appeared, went away or was changed
+    /// by the application.
+    pub(crate) fn text_input_changed(&self, change: TextInputChange) {
+        let ivars = self.ivars();
+        let was_active = ivars.text_input_active.get();
+        if !change.active {
+            ivars.text_input_active.set(false);
+            if let Some(text_input) = ivars.text_input.get().filter(|_| was_active) {
+                text_input.resignFirstResponder();
+            }
+            return;
+        }
+
+        let text_input = ivars.text_input.get_or_init(|| {
+            let text_input = WinitTextInput::new(MainThreadMarker::from(self));
+            self.addSubview(&text_input);
+            text_input
+        });
+        if let Some(traits) = &change.traits {
+            text_input.set_traits(traits.clone());
+        }
+        // A reset is also the application saying that the document has focus (again), which
+        // is the only way to get the keyboard back after the system dismissed it.
+        if !was_active || (change.reset && !text_input.isFirstResponder()) {
+            // This fails while the view is not in a window, in which case it is tried again.
+            ivars.text_input_active.set(text_input.becomeFirstResponder());
+        } else {
+            text_input.notify(&change);
+        }
     }
 
     pub(crate) fn recognize_pinch_gesture(&self, should_recognize: bool) {
@@ -679,7 +724,7 @@ impl WinitView {
         }
     }
 
-    fn handle_insert_text(&self, text: &NSString) {
+    pub(crate) fn handle_insert_text(&self, text: &NSString) {
         let window_id = self.id();
         let mtm = MainThreadMarker::new().unwrap();
         // send individual events for each character
@@ -717,7 +762,7 @@ impl WinitView {
         );
     }
 
-    fn handle_delete_backward(&self) {
+    pub(crate) fn handle_delete_backward(&self) {
         let window_id = self.id();
         let mtm = MainThreadMarker::new().unwrap();
         app_state::handle_nonuser_events(

@@ -121,11 +121,15 @@ impl App {
 
         // The editor lays out in physical pixels, so all that is left for `WindowSpace` to do
         // is to move the field to its place in the window.
+        // The safe area keeps it clear of what covers the window on a phone.
         let padding = PADDING * scale;
+        let insets = graphics.window.safe_area();
+        let (left, top) = (insets.left as f64 + padding, insets.top as f64 + padding);
+        let right = insets.right as f64 + padding;
         let editor = self.field.inner_mut().editor_mut();
         editor.set_scale(scale as f32);
-        editor.set_width(Some((width as f64 - 2.0 * padding).max(1.0) as f32));
-        self.field.set_origin(Point::new(padding, padding));
+        editor.set_width(Some((width as f64 - left - right).max(1.0) as f32));
+        self.field.set_origin(Point::new(left, top));
 
         // The editor was changed directly, so the client has to be told.
         self.field.inner_mut().notify(TextInputUpdate::LayoutChanged);
@@ -225,9 +229,10 @@ impl App {
 
 impl ApplicationHandler for App {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let attributes = WindowAttributes::default()
-            .with_title("TextInputClient over winit")
-            .with_surface_size(winit::dpi::LogicalSize::new(640.0, 360.0));
+        let attributes = WindowAttributes::default().with_title("TextInputClient over winit");
+        // On iOS the window fills the screen.
+        #[cfg(not(target_os = "ios"))]
+        let attributes = attributes.with_surface_size(winit::dpi::LogicalSize::new(640.0, 360.0));
         let window: Arc<dyn Window> =
             Arc::from(windo::create_window(event_loop, attributes).expect("creating a window"));
         // From here on the field tells the window, and so the input method, what changes in it.

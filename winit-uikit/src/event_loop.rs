@@ -13,6 +13,7 @@ use objc2_ui_kit::{
 };
 use rwh_06::HasDisplayHandle;
 use tracing::debug_span;
+use windo_core::{Handler, Plain};
 use winit_common::core_foundation::{MainRunLoop, MainRunLoopObserver, tracing_observers};
 use winit_common::foundation::create_observer;
 use winit_core::application::ApplicationHandler;
@@ -363,6 +364,24 @@ impl EventLoopProvider for EventLoop {
 
 impl EventLoopExtNeverReturn for EventLoop {
     fn run_app_never_return(self: Box<Self>, app: Box<dyn ApplicationHandler>) -> ! {
+        (*self).run_handler_never_return(Box::new(Plain(app)))
+    }
+}
+
+impl EventLoop {
+    /// Run the application, like `run_app`, with a [`Handler`].
+    ///
+    /// The handler's extensions are used directly: while it returns a text input document for a
+    /// window, that document is what the system's text input (`UITextInput`) reads and edits,
+    /// and the keyboard is shown.
+    pub fn run_handler(self, app: Box<dyn Handler>) -> Result<(), EventLoopError> {
+        self.run_handler_never_return(app)
+    }
+
+    /// Like `run_app_never_return`, with a [`Handler`].
+    ///
+    /// See [`run_handler`](Self::run_handler).
+    pub fn run_handler_never_return(self, app: Box<dyn Handler>) -> ! {
         let application: Option<Retained<UIApplication>> =
             unsafe { msg_send![UIApplication::class(), sharedApplication] };
         assert!(

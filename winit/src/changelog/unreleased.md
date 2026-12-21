@@ -62,6 +62,10 @@ changelog entry.
   `pump_handler_events()`, which take a `windo::Handler`. While the handler returns a text input
   document for a window, `NSTextInputClient` reads and edits that document directly, and no
   `WindowEvent::Ime` is sent. `windo::run_app()` uses it.
+- On iOS, add `winit_uikit::EventLoop::run_handler()` and `run_handler_never_return()`, which take
+  a `windo::Handler`. While the handler returns a text input document for a window, the keyboard
+  is shown and `UITextInput` reads and edits that document directly, which adds marked text,
+  autocorrection and moving the caret with the space bar. `windo::run_app()` uses it.
 
 ### Fixed
 

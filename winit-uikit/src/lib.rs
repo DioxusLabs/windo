@@ -104,6 +104,7 @@
 mod app_state;
 mod event_loop;
 mod monitor;
+mod text_input;
 mod view;
 mod view_controller;
 mod window;

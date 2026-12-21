@@ -17,7 +17,9 @@ dpi.workspace = true
 rwh_06.workspace = true
 serde = { workspace = true, optional = true }
 smol_str.workspace = true
+text-input-client.workspace = true
 tracing.workspace = true
+windo-core.workspace = true
 winit-core.workspace = true
 
 # Platform-specific
@@ -37,10 +39,12 @@ objc2-foundation = { workspace = true, features = [
     "block2",
     "objc2-core-foundation",
     "NSArray",
+    "NSDictionary",
     "NSEnumerator",
     "NSGeometry",
     "NSObjCRuntime",
     "NSOperation",
+    "NSRange",
     "NSString",
     "NSThread",
     "NSSet",
@@ -49,6 +53,7 @@ objc2-ui-kit = { workspace = true, features = [
     "std",
     "block2",
     "objc2-core-foundation",
+    "NSText",
     "UIApplication",
     "UIDevice",
     "UIEvent",

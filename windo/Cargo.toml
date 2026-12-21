@@ -17,3 +17,6 @@ winit-core.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit-appkit.workspace = true
+
+[target.'cfg(all(target_vendor = "apple", not(target_os = "macos")))'.dependencies]
+winit-uikit.workspace = true
