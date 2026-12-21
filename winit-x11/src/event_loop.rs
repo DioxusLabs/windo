@@ -36,10 +36,7 @@ use winit_core::event_loop::{
     OwnedDisplayHandle as CoreOwnedDisplayHandle,
 };
 use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
-use winit_core::window::{
-    ImeRequest as CoreImeRequest, ImeRequestError, Theme, Window as CoreWindow, WindowAttributes,
-    WindowId,
-};
+use winit_core::window::{Theme, Window as CoreWindow, WindowAttributes, WindowId};
 use x11rb::connection::RequestConnection;
 use x11rb::errors::{ConnectError, ConnectionError, IdsExhausted, ReplyError};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -794,19 +791,6 @@ impl ActiveEventLoop {
 
     pub(crate) fn set_exit_code(&self, code: i32) {
         self.exit.set(Some(code))
-    }
-
-    /// [`Window::request_ime_update`](CoreWindow::request_ime_update) for the window with the
-    /// given id.
-    ///
-    /// Fails with [`ImeRequestError::NotSupported`] if this event loop has no such window.
-    pub fn request_ime_update(
-        &self,
-        window_id: WindowId,
-        request: CoreImeRequest,
-    ) -> Result<(), ImeRequestError> {
-        let window = self.windows.borrow().get(&window_id).and_then(Weak::upgrade);
-        window.ok_or(ImeRequestError::NotSupported)?.request_ime_update(request)
     }
 
     pub(crate) fn exit_code(&self) -> Option<i32> {

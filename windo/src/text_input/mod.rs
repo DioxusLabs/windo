@@ -8,8 +8,9 @@
 //! which reports the application's own changes from [`TextInputClient::take_update`]. Nothing
 //! is called on the window: text input is on for as long as `text_input` returns a document.
 //!
-//! On backends with a push-model interface (X11, Wayland, and any backend that `windo` has no
-//! direct support for) [`App`](crate::App) translates between the two. The translation itself
+//! On backends with a push-model interface (X11 and Wayland, and for now every other backend)
+//! [`App`](crate::App) translates between the two, and needs
+//! [`Handler::window`](crate::Handler::window) to reach the window. The translation itself
 //! is available as plain functions ([`apply_ime_event`], [`ime_request_data`],
 //! [`action_for_key`], [`apply_key_event`]) for applications that would rather not use it.
 

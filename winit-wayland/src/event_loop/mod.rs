@@ -24,7 +24,7 @@ use winit_core::error::{
     CreateWindowError, CustomCursorError, EventLoopError, FetchError, OsError, TransferError,
     UnknownTransfer,
 };
-use winit_core::event::{DeviceEvent, Ime, StartCause, SurfaceSizeWriter, WindowEvent};
+use winit_core::event::{DeviceEvent, StartCause, SurfaceSizeWriter, WindowEvent};
 use winit_core::event_loop::never_return::EventLoopExtNeverReturn;
 use winit_core::event_loop::primary_selection::PrimarySelectionExt;
 use winit_core::event_loop::pump_events::{EventLoopExtPumpEvents, PumpStatus};
@@ -35,7 +35,7 @@ use winit_core::event_loop::{
     DndAction, DragIcon, EventLoopProvider, OwnedDisplayHandle as CoreOwnedDisplayHandle,
 };
 use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
-use winit_core::window::{ImeRequest, ImeRequestError, Theme, WindowType};
+use winit_core::window::{Theme, WindowType};
 
 use crate::types::cursor::WaylandCustomCursor;
 
@@ -863,29 +863,6 @@ impl PrimarySelectionExt for ActiveEventLoop {
 }
 
 impl ActiveEventLoop {
-    /// [`Window::request_ime_update`](winit_core::window::Window::request_ime_update) for the
-    /// window with the given id.
-    ///
-    /// Fails with [`ImeRequestError::NotSupported`] if this event loop has no such window.
-    pub fn request_ime_update(
-        &self,
-        window_id: WindowId,
-        request: ImeRequest,
-    ) -> Result<(), ImeRequestError> {
-        let state = self.state.borrow();
-        let window = state.windows.borrow().get(&window_id).cloned();
-        let window = window.ok_or(ImeRequestError::NotSupported)?;
-        let state_changed = window.lock().unwrap().request_ime_update(request)?;
-
-        if let Some(allowed) = state_changed {
-            let event = WindowEvent::Ime(if allowed { Ime::Enabled } else { Ime::Disabled });
-            state.window_events_sink.lock().unwrap().push_window_event(event, window_id);
-            self.event_loop_awakener.ping();
-        }
-
-        Ok(())
-    }
-
     fn clear_exit(&self) {
         self.exit.set(None)
     }

@@ -52,8 +52,6 @@ changelog entry.
   `winit-core`. `windo::Handler` extends `ApplicationHandler` and is run with `windo::run_app()`
   or wrapped in `windo::App`. The first extension is `windo::text_input`: text input through a
   `TextInputClient` instead of `WindowEvent::Ime` and `Window::request_ime_update()`.
-- On X11 and Wayland, add `ActiveEventLoop::request_ime_update()` to the backend crates, which
-  updates the input method of a window given its id.
 
 ### Fixed
 

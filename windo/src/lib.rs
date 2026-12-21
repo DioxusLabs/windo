@@ -15,10 +15,9 @@
 //! like this, so `windo` sits between the application and the backend instead:
 //!
 //! - Where winit's own events and requests are enough to implement an extension, [`App`] wraps the
-//!   `Handler` in an ordinary `ApplicationHandler`. This works on every backend and with every way
-//!   of running one (`run_app`, `run_app_on_demand`, `pump_app_events`). On the backends in this
-//!   repository `windo` uses what they expose beyond `winit-core`, such as updating the input
-//!   method of a window by id; on others it asks the handler ([`Handler::window`]).
+//!   `Handler` in an ordinary `ApplicationHandler`. This works on every backend, including
+//!   unmodified ones, and with every way of running one (`run_app`, `run_app_on_demand`,
+//!   `pump_app_events`). `windo` reaches the application's windows through [`Handler::window`].
 //! - Where the platform has to call the handler itself (for text input: AppKit, UIKit, Android,
 //!   TSF), the backend has its own entry point taking a `Box<dyn Handler>`, and [`run_app`] calls
 //!   it. No backend has one yet.

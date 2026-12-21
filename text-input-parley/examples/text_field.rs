@@ -323,7 +323,7 @@ impl Handler for App {
         self.focused.then_some(&mut self.field as &mut dyn TextInputClient)
     }
 
-    // Only used on backends that `windo` has no direct support for.
+    // How `windo` reaches the window to update the input method.
     fn window(&self, _: WindowId) -> Option<&dyn Window> {
         self.graphics.as_ref().map(|graphics| &*graphics.window)
     }

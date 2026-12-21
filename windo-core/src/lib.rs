@@ -35,9 +35,10 @@ pub trait Handler: ApplicationHandler {
 
     /// The window with the given id.
     ///
-    /// The application owns its windows, and unmodified winit backends offer no way to look
-    /// one up. `windo` calls this on backends that it has no direct support for, where it is
-    /// needed to enable the input method. Supported backends never call it.
+    /// The application owns its windows, and winit offers no way to look one up, so this is
+    /// how `windo` makes requests of a window. An application that returns a
+    /// [`text_input`](Self::text_input) has to implement it: without the window the input
+    /// method cannot be enabled.
     fn window(&self, window: WindowId) -> Option<&dyn Window> {
         let _ = window;
         None

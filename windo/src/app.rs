@@ -16,23 +16,12 @@ use crate::text_input::{apply_ime_event, ime_request_data};
 
 /// `Window::request_ime_update` for the window with the given id.
 ///
-/// Backends that `windo` supports look the window up themselves. On any other backend the
-/// handler has to provide it.
+/// The application owns its windows, so the handler has to provide it.
 fn request_ime_update<H: Handler>(
     handler: &H,
-    event_loop: &dyn ActiveEventLoop,
     window: WindowId,
     request: ImeRequest,
 ) -> Result<(), ImeRequestError> {
-    #[cfg(x11_platform)]
-    if let Some(event_loop) = event_loop.cast_ref::<winit_x11::ActiveEventLoop>() {
-        return event_loop.request_ime_update(window, request);
-    }
-    #[cfg(wayland_platform)]
-    if let Some(event_loop) = event_loop.cast_ref::<winit_wayland::ActiveEventLoop>() {
-        return event_loop.request_ime_update(window, request);
-    }
-    let _ = event_loop;
     match handler.window(window) {
         Some(window) => window.request_ime_update(request),
         None => Err(ImeRequestError::NotSupported),
@@ -52,6 +41,8 @@ struct WindowState {
 /// Pass it to any of winit's ways of running an application: `EventLoop::run_app`,
 /// `run_app_on_demand` or `pump_app_events`. Prefer [`run_app`](crate::run_app) where that is
 /// enough, since it also covers backends that take the handler directly.
+///
+/// The handler has to implement [`Handler::window`] for the input method to be enabled.
 ///
 /// `Ime` events for a window with a [`text_input`](Handler::text_input) are applied to it and
 /// not passed on; everything else is passed through unchanged. After every callback the
@@ -82,7 +73,7 @@ impl<H: Handler> App<H> {
     }
 
     /// Tell the input method of every window what the application changed.
-    fn flush(&mut self, event_loop: &dyn ActiveEventLoop) {
+    fn flush(&mut self) {
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
         for id in windows {
             let mut changed = false;
@@ -93,7 +84,7 @@ impl<H: Handler> App<H> {
                     reset |= matches!(update, TextInputUpdate::Reset);
                 }
             }
-            self.sync(event_loop, id, changed, reset);
+            self.sync(id, changed, reset);
         }
     }
 
@@ -101,7 +92,7 @@ impl<H: Handler> App<H> {
     ///
     /// `changed` says that the document may differ from what the input method was last told;
     /// without it only the document appearing or going away is acted on.
-    fn sync(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, changed: bool, reset: bool) {
+    fn sync(&mut self, id: WindowId, changed: bool, reset: bool) {
         let state = self.windows.entry(id).or_default();
         if state.unsupported {
             return;
@@ -114,11 +105,11 @@ impl<H: Handler> App<H> {
         };
         let (disable, request) = plan_requests(state.sent.as_ref(), reset, data.as_ref());
         if disable {
-            let _ = request_ime_update(&self.handler, event_loop, id, ImeRequest::Disable);
+            let _ = request_ime_update(&self.handler, id, ImeRequest::Disable);
             state.sent = None;
         }
         if let Some(request) = request {
-            match request_ime_update(&self.handler, event_loop, id, request) {
+            match request_ime_update(&self.handler, id, request) {
                 Ok(()) => state.sent = data,
                 Err(_) if state.sent.is_none() => state.unsupported = true,
                 Err(_) => {},
@@ -156,22 +147,22 @@ pub(crate) fn plan_requests(
 impl<H: Handler> ApplicationHandler for App<H> {
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
         self.handler.new_events(event_loop, cause);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.handler.resumed(event_loop);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.handler.can_create_surfaces(event_loop);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.handler.proxy_wake_up(event_loop);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn window_event(
@@ -189,7 +180,7 @@ impl<H: Handler> ApplicationHandler for App<H> {
                         // The input method made these changes, so it is not told about them.
                         while client.take_update().is_some() {}
                         // The caret moved: the candidate window has to follow it.
-                        self.sync(event_loop, window_id, true, false);
+                        self.sync(window_id, true, false);
                     }
                 },
                 None => {
@@ -202,7 +193,7 @@ impl<H: Handler> ApplicationHandler for App<H> {
             },
             event => self.handler.window_event(event_loop, window_id, event),
         }
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn device_event(
@@ -212,27 +203,27 @@ impl<H: Handler> ApplicationHandler for App<H> {
         event: DeviceEvent,
     ) {
         self.handler.device_event(event_loop, device_id, event);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.handler.about_to_wait(event_loop);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn suspended(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.handler.suspended(event_loop);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn destroy_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.handler.destroy_surfaces(event_loop);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn memory_warning(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.handler.memory_warning(event_loop);
-        self.flush(event_loop);
+        self.flush();
     }
 
     fn macos_handler(&mut self) -> Option<&mut dyn ApplicationHandlerExtMacOS> {
