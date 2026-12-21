@@ -238,8 +238,8 @@ impl CoreWindow for Window {
 
     fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
-    // SEAM (IME track): like `winit-android`, this only shows and hides the soft keyboard, and
-    // text arrives as key events.
+    // Like `winit-android`, this only shows and hides the soft keyboard, and text arrives as key
+    // events. Text input through the input method is `Handler::text_input()`.
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
         let mut state = self.shared.state.lock().unwrap();
         let soft_input = match request {

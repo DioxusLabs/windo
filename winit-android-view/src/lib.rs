@@ -69,10 +69,6 @@ pub use crate::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy, register
 pub use crate::window::Window;
 
 /// Additional methods on winit's `Window` that are specific to this backend.
-pub trait WindowExtAndroidView {
-    // SEAM (IME track): app -> system text input notifications ("text / selection / geometry
-    // changed") go here. They should be queued with `Shared::request` (see `window.rs`) so that
-    // the corresponding `InputMethodManager` calls are made outside of the handler callback.
-}
+pub trait WindowExtAndroidView {}
 
 impl WindowExtAndroidView for dyn CoreWindow + '_ {}

@@ -291,6 +291,9 @@ jobs:
         tool: cargo-ndk
     - name: Lint with clippy
       run: cargo ndk -t x86_64 clippy -p winit-android-view -p winit-android-view-demo --all-targets -- -Dwarnings
+    - name: Lint the text field demo with clippy
+      working-directory: winit-android-view/text-field-demo
+      run: cargo ndk -t x86_64 clippy --all-targets -- -Dwarnings
     - name: Build the demo library
       run: cargo ndk -t x86_64 -o winit-android-view/demo/java/src/main/jniLibs build -p winit-android-view-demo
     - uses: actions/setup-java@v4

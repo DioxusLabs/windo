@@ -23,8 +23,28 @@ cargo ndk -t x86_64 -o winit-android-view/demo/java/src/main/jniLibs build -p wi
 ./gradlew :winit-android-view-demo:installDebug
 ```
 
+## Text input
+
+`EventLoop::run_handler` (and `windo::run_app`) take a `windo::Handler`. While its `text_input()`
+returns a document for the window, the soft keyboard is shown and the input method reads and
+edits that document through an `InputConnection`: composing text, corrections and suggestions,
+deleting around the caret and moving it. Changes the application reports with
+`TextInputClient::take_update()` reach the input method as `updateSelection` and `restartInput`.
+
+An `ApplicationHandler` passed to `run_app`, or a `Handler` without a document, gets key events
+from the soft keyboard as before.
+
+`text-field-demo` is a Parley text field to try this with. It is a separate library for the same
+demo application:
+
+```sh
+(cd winit-android-view/text-field-demo && cargo ndk -t x86_64 -o ../demo/java/src/main/jniLibs build --release)
+./gradlew :winit-android-view-demo:installDebug
+```
+
 ## Limitations
 
-- Text input is limited to showing and hiding the soft keyboard, and key events.
+- No extracted text (`getExtractedText`), cursor anchor updates (`requestCursorUpdates`),
+  `commitCompletion`, `commitCorrection` or `commitContent`.
 - Touch input only: no mouse, stylus, or pointer history and event times.
 - One window per view; no accessibility or clipboard integration.
