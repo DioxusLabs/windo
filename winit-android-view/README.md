@@ -31,6 +31,16 @@ edits that document through an `InputConnection`: composing text, corrections an
 deleting around the caret and moving it. Changes the application reports with
 `TextInputClient::take_update()` reach the input method as `updateSelection` and `restartInput`.
 
+The soft keyboard is shown when the document appears and hidden when it goes. In between it is
+the application's: `Handler::take_keyboard_request()` hides it while the document keeps focus
+(hardware keys and the input connection keep working) and shows it again, for example when the
+user taps the field after dismissing the keyboard with the back button. The backend does not
+show it again by itself. `Handler::keyboard_visibility_changed()` reports when the keyboard
+appears, goes away or changes size, with the part of the view that it covers, in physical
+pixels. Android only reports this for a window with `android:windowSoftInputMode="adjustResize"`;
+for the covered part to be reported, not resized away, the activity also has to call
+`getWindow().setDecorFitsSystemWindows(false)`, as the demo's does.
+
 An `ApplicationHandler` passed to `run_app`, or a `Handler` without a document, gets key events
 from the soft keyboard as before.
 

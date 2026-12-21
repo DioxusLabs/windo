@@ -66,6 +66,9 @@ changelog entry.
   While the handler returns a text input document for the view, the input method reads and edits
   that document through an `InputConnection`, and the soft keyboard is shown. `windo::run_app()`
   uses it.
+- On Android, `winit-android-view` shows and hides the soft keyboard as
+  `Handler::take_keyboard_request()` asks, and reports it through
+  `Handler::keyboard_visibility_changed()` with the part of the view that it covers.
 
 ### Fixed
 

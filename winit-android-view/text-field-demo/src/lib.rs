@@ -390,7 +390,12 @@ impl Handler for App {
         self.keyboard_request.take()
     }
 
-    fn keyboard_visibility_changed(&mut self, _: &dyn ActiveEventLoop, _: WindowId, keyboard: KeyboardState) {
+    fn keyboard_visibility_changed(
+        &mut self,
+        _: &dyn ActiveEventLoop,
+        _: WindowId,
+        keyboard: KeyboardState,
+    ) {
         log::info!("keyboard {keyboard:?}");
         self.keyboard_top = keyboard.occluded.map(|occluded| occluded.y0);
         self.scroll_to_caret();
