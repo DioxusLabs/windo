@@ -3,7 +3,7 @@ default-members = ["winit"]
 # `dpi` and `winit-core` are taken from crates.io, so that the backends here are compatible with
 # the published `winit-core`. The in-tree copies are kept for merges from upstream.
 exclude = ["dpi", "text-input-parley", "winit-core"]
-members = ["text-input-client", "windo*", "winit*"]
+members = ["text-input-client", "windo*", "winit*", "winit-android-view/demo"]
 resolver = "3"
 
 [workspace.package]
@@ -18,6 +18,7 @@ version = "0.31.0-beta.5"
 # `winit` has no version here to allow using it in dev deps for docs.
 winit = { path = "winit" }
 winit-android = { version = "=0.31.0-beta.5", path = "winit-android" }
+winit-android-view = { path = "winit-android-view" }
 winit-appkit = { version = "=0.31.0-beta.5", path = "winit-appkit" }
 winit-common = { version = "=0.31.0-beta.5", path = "winit-common" }
 winit-core = "=0.31.0-beta.5"

@@ -78,6 +78,10 @@ impl WindowAdapter {
         if let Some(window) = winit_appkit::windo_window(&*self.window) {
             return Some(window);
         }
+        #[cfg(target_os = "android")]
+        if let Some(window) = winit_android_view::windo_window(&*self.window) {
+            return Some(window);
+        }
         None
     }
 }

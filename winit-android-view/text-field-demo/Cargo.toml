@@ -1,0 +1,30 @@
+# Not part of the winit workspace, like `text-input-parley`, whose dependencies have their own
+# MSRV. It is loaded by the Android application in `../demo/java`.
+[workspace]
+
+[package]
+description = "A Parley text field in a `WinitView`, edited by Android's input method"
+edition = "2024"
+license = "Apache-2.0"
+name = "winit-android-view-text-field-demo"
+publish = false
+version = "0.0.0"
+
+[lib]
+crate-type = ["cdylib"]
+name = "main"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+bytemuck = "1"
+log = "0.4"
+parley = { version = "0.14.0", features = ["bytemuck"] }
+softbuffer = { version = "0.4.8", default-features = false }
+text-input-client = { path = "../../text-input-client" }
+text-input-parley = { path = "../../text-input-parley" }
+# Forwards the backend's traces to the Android log.
+tracing = { version = "0.1.40", features = ["log"] }
+vello_cpu = "0.5.0"
+windo = { path = "../../windo" }
+winit-android-view = { path = ".." }
+winit-core = "=0.31.0-beta.5"

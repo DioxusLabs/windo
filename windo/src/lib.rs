@@ -80,5 +80,12 @@ pub fn run_app(
         Err(event_loop) => event_loop,
     };
 
+    // The event loop of an Android view. `winit-android`'s goes through `App`.
+    #[cfg(target_os = "android")]
+    let event_loop = match event_loop.cast::<winit_android_view::EventLoop>() {
+        Ok(event_loop) => return (*event_loop).run_handler(app),
+        Err(event_loop) => event_loop,
+    };
+
     event_loop.run_app(Box::new(App::new(app)))
 }
