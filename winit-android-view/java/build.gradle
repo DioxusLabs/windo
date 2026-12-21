@@ -34,7 +34,7 @@ android {
 dependencies {
     // `RustView`. This must be the same revision as the `android-view` crate that
     // `winit-android-view` depends on.
-    api 'com.github.nicoburns:rustview:b169def'
+    api 'com.github.nicoburns:rustview:894e872'
 }
 
 afterEvaluate {

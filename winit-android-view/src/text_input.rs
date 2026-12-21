@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
-use android_view::jni::JNIEnv;
+use android_view::jni::Env;
 use android_view::jni::sys::jint;
 use android_view::{
     CallbackCtx, EditorInfo, IME_FLAG_NO_ENTER_ACTION, IME_FLAG_NO_FULLSCREEN,
@@ -111,7 +111,7 @@ impl Change {
             return;
         }
         tracing::debug!(restart, ?soft_input, ?selection, "notifying the input method");
-        ctx.push_dynamic_deferred_callback(move |env: &mut JNIEnv<'_>, view: &View<'_>| {
+        ctx.push_dynamic_deferred_callback(move |env: &mut Env<'_>, view: &View<'_>| {
             let imm = view.input_method_manager(env);
             if restart {
                 imm.restart_input(env, view);
@@ -303,7 +303,7 @@ impl TextInput {
 
     pub(crate) fn connection_created<'local>(
         &mut self,
-        env: &mut JNIEnv<'local>,
+        env: &mut Env<'local>,
         client: &mut dyn TextInputClient,
         out_attrs: &EditorInfo<'local>,
     ) {
@@ -414,7 +414,7 @@ fn ime_options(traits: &TextInputTraits) -> u32 {
     action | enter | IME_FLAG_NO_FULLSCREEN
 }
 
-fn caps_mode(env: &mut JNIEnv<'_>, client: &dyn TextInputClient, req_modes: u32) -> u32 {
+fn caps_mode(env: &mut Env<'_>, client: &dyn TextInputClient, req_modes: u32) -> u32 {
     let req_modes = req_modes
         & (INPUT_TYPE_TEXT_FLAG_CAP_CHARACTERS
             | INPUT_TYPE_TEXT_FLAG_CAP_WORDS
@@ -457,7 +457,7 @@ impl Connection<'_> {
         (!selection.is_collapsed()).then(|| self.0.text(selection.range()).into_owned())
     }
 
-    pub(crate) fn cursor_caps_mode(&self, env: &mut JNIEnv<'_>, req_modes: u32) -> u32 {
+    pub(crate) fn cursor_caps_mode(&self, env: &mut Env<'_>, req_modes: u32) -> u32 {
         caps_mode(env, self.0, req_modes)
     }
 
