@@ -72,6 +72,14 @@ impl<T> ThreadBound<T> {
 #[derive(Default)]
 pub(crate) struct TextInputState {
     windows: RefCell<HashMap<WindowId, Rc<Context>>>,
+    /// Where the composition that last ended in a window was, in UTF-16 code units, until the
+    /// document next changes.
+    ///
+    /// Microsoft Pinyin deletes what it was composing once the composition was ended for it, as
+    /// happens when the focus leaves, where the user expects the text to stay. It does so in a
+    /// composition of its own, possibly much later and in the context that replaced the one it
+    /// composed in. That deletion is refused.
+    ended: RefCell<HashMap<WindowId, (i32, i32)>>,
     /// Creating a context failed, so it is not tried again.
     unavailable: Cell<bool>,
 }
@@ -89,6 +97,8 @@ pub(crate) struct Context {
     abandoned: Cell<bool>,
     /// The input method is composing.
     composing: Cell<bool>,
+    /// What it composes, in UTF-16 code units.
+    composition: Cell<Option<(i32, i32)>>,
     /// The length of the document in UTF-16 code units, as the system last saw it.
     ///
     /// `TextInputUpdate::TextChanged` gives the replaced range in bytes of the document before
@@ -214,6 +224,7 @@ impl TextInputState {
             while let Some(update) = client.take_update() {
                 match update {
                     TextInputUpdate::TextChanged { range, new_len } => {
+                        self.ended.borrow_mut().remove(&window);
                         text = Some(match text {
                             Some(first) => merge_edits(first, (range, new_len)),
                             None => (range, new_len),
@@ -326,6 +337,9 @@ impl TextInputState {
 
     pub(crate) fn remove(&self, window: WindowId) {
         let context = self.windows.borrow_mut().remove(&window);
+        if let Some(ended) = context.as_ref().and_then(|context| context.composition.take()) {
+            self.ended.borrow_mut().insert(window, ended);
+        }
         if let Some(context) = context
             && context.focused.replace(false)
         {
@@ -369,6 +383,7 @@ impl Context {
             focused: Cell::new(false),
             abandoned: Cell::new(false),
             composing: Cell::new(false),
+            composition: Cell::new(None),
             len_utf16: Cell::new(change.len_utf16),
         };
         this.register(runner, change.window)?;
@@ -378,6 +393,13 @@ impl Context {
     fn has_keyboard_focus(&self) -> bool {
         // SAFETY: `GetFocus` has no preconditions.
         unsafe { GetFocus() == self.hwnd }
+    }
+
+    fn note_composition(&self, client: &dyn TextInputClient) {
+        self.composition.set(client.composition().map(|range| {
+            let range = utf16_range(client, range);
+            (range.StartCaretPosition, range.EndCaretPosition)
+        }));
     }
 
     /// Bring the context in line with the document.
@@ -484,6 +506,13 @@ impl Context {
                             if this.id != id {
                                 return Err(Error::empty());
                             }
+                            let range = args.Range()?;
+                            let ended = runner.text_input().ended.borrow_mut().remove(&window);
+                            if ended == Some((range.StartCaretPosition, range.EndCaretPosition))
+                                && args.Text()?.is_empty()
+                            {
+                                return Err(Error::empty());
+                            }
                             if !this.has_keyboard_focus() {
                                 // An input method may delete what it is composing when the focus
                                 // leaves, where the user expects the text to stay.
@@ -493,6 +522,7 @@ impl Context {
                                 return Err(Error::empty());
                             }
                             this.text_updating(client, args)?;
+                            this.note_composition(client);
                             while client.take_update().is_some() {}
                             Ok(())
                         })
@@ -556,6 +586,7 @@ impl Context {
                         None => range,
                     };
                     client.set_composition(Some(composition));
+                    this.note_composition(client);
                 }
                 Ok(())
             }
@@ -573,6 +604,9 @@ impl Context {
                         && this.id == id
                     {
                         this.composing.set(composing);
+                        if let Some(ended) = this.composition.take() {
+                            runner.text_input().ended.borrow_mut().insert(window, ended);
+                        }
                         if !composing {
                             runner.with_text_input(window, |_, client| {
                                 client.finish_composition();
