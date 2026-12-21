@@ -152,6 +152,13 @@ pub struct ViewState {
     /// True if the input method edited the text input document during the current `keyDown:`.
     text_input_edited: Cell<bool>,
 
+    /// True if the input method left a composition in the text input document.
+    text_input_composing: Cell<bool>,
+
+    /// The key codes of the pressed keys that the input method took, so that their releases are
+    /// not reported either.
+    text_input_keys: RefCell<Vec<u16>>,
+
     /// True while `keyDown:` is passing a keyboard event to `interpretKeyEvents:`.
     interpreting_key_events: Cell<bool>,
     marked_text: RefCell<Retained<NSMutableAttributedString>>,
@@ -475,6 +482,7 @@ define_class!(
                 let text = text_of(string);
                 // Keys such as Return and Tab are left to the key event.
                 if text.chars().next().is_some_and(|c| c.is_control()) {
+                    self.ivars().forward_key_to_app.set(true);
                     return;
                 }
                 self.edit_client(|client| {
@@ -640,8 +648,18 @@ define_class!(
             let event = replace_event(event, self.option_as_alt());
             self.update_modifiers(&event, false);
 
+            // The input method took the press of this key.
+            let taken = {
+                let mut keys = self.ivars().text_input_keys.borrow_mut();
+                let len = keys.len();
+                keys.retain(|code| *code != event.keyCode());
+                keys.len() != len
+            };
+
             // We want to send keyboard input when we are currently in the ground state.
-            if matches!(self.ivars().ime_state.get(), ImeState::Ground | ImeState::Disabled) {
+            if !taken
+                && matches!(self.ivars().ime_state.get(), ImeState::Ground | ImeState::Disabled)
+            {
                 self.queue_event(WindowEvent::KeyboardInput {
                     device_id: None,
                     event: create_key_event(&event, false, false),
@@ -997,6 +1015,8 @@ impl WinitView {
             forward_key_to_app: Default::default(),
             text_input_active: Default::default(),
             text_input_edited: Default::default(),
+            text_input_composing: Default::default(),
+            text_input_keys: Default::default(),
             interpreting_key_events: Default::default(),
             marked_text: Default::default(),
             next_click_is_activation: Default::default(),
@@ -1109,13 +1129,21 @@ impl WinitView {
         if !(was_active || change.active) {
             return;
         }
+        if !change.active {
+            self.ivars().text_input_keys.borrow_mut().clear();
+        }
         let Some(input_context) = self.inputContext() else {
             return;
         };
         if was_active != change.active || change.reset {
             // A different document, or none: the input method must not carry a composition
-            // over.
-            input_context.discardMarkedText();
+            // over. Without one there is nothing to discard, and doing it anyway makes the
+            // Character Viewer drop the text it is about to insert, as the window is not the key
+            // window while the viewer is open.
+            let composing = self.ivars().text_input_composing.replace(false);
+            if change.reset || composing {
+                input_context.discardMarkedText();
+            }
         } else if change.changed {
             input_context.invalidateCharacterCoordinates();
         }
@@ -1166,6 +1194,7 @@ impl WinitView {
             callback(client);
             // The input method knows about its own edits.
             while client.take_update().is_some() {}
+            self.ivars().text_input_composing.set(client.composition().is_some());
             true
         });
         if edited == Some(true) {
@@ -1180,6 +1209,7 @@ impl WinitView {
         let event = replace_event(event, self.option_as_alt());
         self.ivars().forward_key_to_app.set(false);
         self.ivars().text_input_edited.set(false);
+        let was_composing = self.hasMarkedText();
 
         // This calls `setMarkedText:`, `insertText:` or `doCommandBySelector:`.
         let events_for_nsview = NSArray::from_slice(&[&*event]);
@@ -1189,9 +1219,22 @@ impl WinitView {
 
         self.update_modifiers(&event, false);
 
-        // A key that the input method turned into an edit of the document is not also reported
-        // as a key press.
-        if !self.ivars().text_input_edited.get() || self.ivars().forward_key_to_app.get() {
+        // A key that the input method took is not also reported as a key press: it turned it
+        // into an edit of the document, or it used it itself without calling back at all, to
+        // close a candidate window during a composition, or as the repeats of a key held down
+        // for the accent menu.
+        let taken = self.ivars().text_input_edited.get()
+            || was_composing
+            || self.hasMarkedText()
+            || (event.isARepeat()
+                && self.ivars().text_input_keys.borrow().contains(&event.keyCode()));
+        if taken && !self.ivars().forward_key_to_app.get() {
+            let mut keys = self.ivars().text_input_keys.borrow_mut();
+            if !keys.contains(&event.keyCode()) {
+                keys.push(event.keyCode());
+            }
+        } else {
+            self.ivars().text_input_keys.borrow_mut().retain(|code| *code != event.keyCode());
             self.queue_event(WindowEvent::KeyboardInput {
                 device_id: None,
                 event: create_key_event(&event, true, event.isARepeat()),
