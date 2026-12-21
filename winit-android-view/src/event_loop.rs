@@ -581,7 +581,6 @@ impl Peer {
         };
         let event = event::WindowEvent::KeyboardInput {
             device_id: Some(DeviceId::from_raw(key.device_id(&mut ctx.env) as i64)),
-            event_time: None,
             event: event::KeyEvent {
                 state,
                 physical_key: keycodes::to_physical_key(keycode),
@@ -712,14 +711,12 @@ impl ViewPeer for Peer {
                     }
                     events.push(event::WindowEvent::PointerEntered {
                         device_id,
-                        event_time: None,
                         primary,
                         position,
                         kind: event::PointerKind::Touch(finger_id),
                     });
                     events.push(event::WindowEvent::PointerButton {
                         device_id,
-                        event_time: None,
                         primary,
                         state: event::ElementState::Pressed,
                         position,
@@ -730,8 +727,6 @@ impl ViewPeer for Peer {
                 MotionAction::Move => {
                     events.push(event::WindowEvent::PointerMoved {
                         device_id,
-                        event_time: None,
-                        history: Vec::new(),
                         primary: self.primary_pointer == Some(finger_id),
                         position,
                         source: event::PointerSource::Touch { finger_id, force },
@@ -747,7 +742,6 @@ impl ViewPeer for Peer {
                     if action != MotionAction::Cancel {
                         events.push(event::WindowEvent::PointerButton {
                             device_id,
-                            event_time: None,
                             primary,
                             state: event::ElementState::Released,
                             position,
@@ -757,7 +751,6 @@ impl ViewPeer for Peer {
                     }
                     events.push(event::WindowEvent::PointerLeft {
                         device_id,
-                        event_time: None,
                         primary,
                         position: Some(position),
                         kind: event::PointerKind::Touch(finger_id),
