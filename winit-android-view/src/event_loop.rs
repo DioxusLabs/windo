@@ -49,11 +49,11 @@ type AppSlot = Rc<RefCell<Option<Box<dyn Handler>>>>;
 fn keyboard_state<'local>(
     env: &mut JNIEnv<'local>,
     view: &View<'local>,
-    insets: &WindowInsets<'local>,
+    insets: &WindowInsets,
     size: PhysicalSize<u32>,
 ) -> KeyboardState {
-    let ime = insets.insets(env, InsetsType::IME);
-    let visible = insets.is_visible(env, InsetsType::IME);
+    let ime = insets.insets(InsetsType::IME);
+    let visible = insets.is_visible(InsetsType::IME);
     let (x, y) = view.location_in_window(env);
     let (root_width, root_height) = view.root_view_size(env);
     let (width, height) = (size.width as jint, size.height as jint);
@@ -1007,7 +1007,7 @@ impl ViewPeer for Peer {
     fn on_apply_window_insets<'local>(
         &mut self,
         ctx: &mut CallbackCtx<'local>,
-        insets: &WindowInsets<'local>,
+        insets: &WindowInsets,
     ) {
         let size = self.active.shared.state.lock().unwrap().surface_size;
         self.keyboard = keyboard_state(&mut ctx.env, &ctx.view, insets, size);
