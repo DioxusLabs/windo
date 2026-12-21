@@ -1,0 +1,12 @@
+[package]
+categories = ["gui"]
+description = "Platform-neutral interface between a text document and the system's text input"
+edition.workspace = true
+keywords = ["IME", "text-input", "keyboard"]
+license.workspace = true
+name = "text-input-client"
+repository.workspace = true
+rust-version.workspace = true
+version = "0.1.0"
+
+[dependencies]

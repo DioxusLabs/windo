@@ -1,0 +1,14 @@
+[package]
+description = "The extended winit application handler that `windo` runs"
+documentation = "https://docs.rs/windo-core"
+edition.workspace = true
+license.workspace = true
+name = "windo-core"
+repository.workspace = true
+rust-version.workspace = true
+version = "0.1.0"
+
+[dependencies]
+rwh_06.workspace = true
+text-input-client.workspace = true
+winit-core.workspace = true

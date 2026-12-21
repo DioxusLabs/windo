@@ -1,0 +1,16 @@
+[package]
+description = "Extensions to winit that work with an unmodified `winit-core`"
+documentation = "https://docs.rs/windo"
+edition.workspace = true
+license.workspace = true
+name = "windo"
+repository.workspace = true
+rust-version.workspace = true
+version = "0.1.0"
+
+[dependencies]
+dpi.workspace = true
+rwh_06.workspace = true
+text-input-client.workspace = true
+windo-core.workspace = true
+winit-core.workspace = true

@@ -43,3 +43,22 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
+
+### Added
+
+- Add the `text-input-client` crate with the `TextInputClient` trait: a text document that the
+  system's text input reads and edits. It doesn't depend on Winit.
+- Add the `windo` and `windo-core` crates: extensions to Winit that work with an unmodified
+  `winit-core`. `windo::Handler` extends `ApplicationHandler` and is run with `windo::run_app()`
+  or wrapped in `windo::App`. The first extension is `windo::text_input`: text input through a
+  `TextInputClient` instead of `WindowEvent::Ime` and `Window::request_ime_update()`.
+- Add `windo::Window`, which extends `Window` and is created with `windo::create_window()`:
+  `send_ime_update()` tells the system what changed in a text input document, and
+  `show_keyboard()` and `hide_keyboard()` control the on-screen keyboard while the document
+  keeps focus.
+- Add `windo::Handler::keyboard_visibility_changed()`, to learn when the on-screen keyboard is
+  shown and what part of the window it covers.
+
+### Fixed
+
+- On X11, fix `Ime::Preedit` not being sent with input methods that update the preedit without starting it first, such as Fcitx5.

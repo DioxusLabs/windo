@@ -2,8 +2,8 @@
 default-members = ["winit"]
 # `dpi` and `winit-core` are taken from crates.io, so that the backends here are compatible with
 # the published `winit-core`. The in-tree copies are kept for merges from upstream.
-exclude = ["dpi", "winit-core"]
-members = ["winit*"]
+exclude = ["dpi", "text-input-parley", "winit-core"]
+members = ["text-input-client", "windo*", "winit*"]
 resolver = "3"
 
 [workspace.package]
@@ -38,7 +38,9 @@ mint = "0.5.6"
 rwh_06 = { package = "raw-window-handle", version = "0.6", features = ["std"] }
 serde = { version = "1", features = ["serde_derive"] }
 smol_str = "0.3"
+text-input-client = { version = "0.1.0", path = "text-input-client" }
 tracing = { version = "0.1.40", default-features = false }
+windo-core = { version = "0.1.0", path = "windo-core" }
 
 # Dev dependencies.
 image = { version = "0.25.0", default-features = false }
