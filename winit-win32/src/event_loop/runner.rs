@@ -225,7 +225,7 @@ impl EventLoopRunner {
 
     pub(crate) fn unregister_window(&self, id: WindowId) {
         self.windows.borrow_mut().retain(|window| *window != id);
-        self.text_input.remove(id);
+        self.text_input.forget(id);
     }
 
     pub(super) fn clipboard_window(&self) -> Option<WindowId> {

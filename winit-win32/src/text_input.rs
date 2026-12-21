@@ -12,15 +12,18 @@
 //!
 //! Keys that the input method does not consume are not part of this: they arrive as
 //! `WindowEvent::KeyboardInput`, the application edits its document, and the system is told
-//! from [`TextInputClient::take_update`].
+//! through `windo_core::Window::send_ime_update`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use text_input_client::{Purpose, Selection, TextInputClient, TextInputTraits, TextInputUpdate};
+use text_input_client::{
+    Purpose, Selection, TextInputClient, TextInputTraits, TextInputUpdate, UpdateQueue,
+};
 use windo_core::Handler;
 use windows::Foundation::{Rect, TypedEventHandler};
 use windows::UI::Text::Core::{
@@ -68,9 +71,55 @@ impl<T> ThreadBound<T> {
     }
 }
 
+/// What a window was asked through `windo_core::Window`, and what it has to know to answer.
+#[derive(Debug, Default)]
+pub(crate) struct Pending {
+    /// What the application said changed in its document, until the system is told.
+    updates: UpdateQueue,
+    /// The handler has a document for the window.
+    active: bool,
+}
+
+/// The [`Pending`] of an event loop's windows, which the windows share with the event loop.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SharedPending(Arc<Mutex<HashMap<WindowId, Pending>>>);
+
+impl SharedPending {
+    fn lock(&self) -> MutexGuard<'_, HashMap<WindowId, Pending>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// `windo_core::Window::send_ime_update` for the window.
+    pub(crate) fn push(&self, window: WindowId, update: TextInputUpdate) {
+        self.lock().entry(window).or_default().updates.push(update);
+    }
+
+    /// The handler has a document for the window, as of the last handler callback.
+    pub(crate) fn is_active(&self, window: WindowId) -> bool {
+        self.lock().get(&window).is_some_and(|pending| pending.active)
+    }
+
+    fn set_active(&self, window: WindowId, active: bool) {
+        let mut windows = self.lock();
+        if active || windows.contains_key(&window) {
+            windows.entry(window).or_default().active = active;
+        }
+    }
+
+    /// Take what the window was told changed.
+    fn take(&self, window: WindowId) -> Vec<TextInputUpdate> {
+        let mut windows = self.lock();
+        let Some(pending) = windows.get_mut(&window) else {
+            return Vec::new();
+        };
+        std::iter::from_fn(|| pending.updates.pop()).collect()
+    }
+}
+
 /// The text input contexts of an event loop's windows.
 #[derive(Default)]
 pub(crate) struct TextInputState {
+    pending: SharedPending,
     windows: RefCell<HashMap<WindowId, Rc<Context>>>,
     /// Where the composition that last ended in a window was, in UTF-16 code units, until the
     /// document next changes.
@@ -181,6 +230,23 @@ fn input_scope(traits: &TextInputTraits) -> CoreTextInputScope {
 }
 
 impl TextInputState {
+    /// What the windows of this event loop are asked through `windo_core::Window`.
+    pub(crate) fn pending(&self) -> SharedPending {
+        self.pending.clone()
+    }
+
+    /// Drop what the window was told changed: the system made these changes itself, or is
+    /// told of them another way.
+    pub(crate) fn discard_updates(&self, window: WindowId) {
+        self.pending.take(window);
+    }
+
+    /// The window is gone.
+    pub(crate) fn forget(&self, window: WindowId) {
+        self.remove(window);
+        self.pending.lock().remove(&window);
+    }
+
     /// Collect what the application did to each window's document.
     ///
     /// Called after every handler callback, while the handler is still held.
@@ -194,10 +260,11 @@ impl TextInputState {
             return;
         }
         for &window in windows {
-            // The touch keyboard is left to the system: it follows the edit context's focus.
-            while app.take_keyboard_request(window).is_some() {}
+            let updates = self.pending.take(window);
             let context = self.windows.borrow().get(&window).cloned();
-            let Some(client) = app.text_input(window) else {
+            let client = app.text_input(window);
+            self.pending.set_active(window, client.is_some());
+            let Some(client) = client else {
                 if context.is_some() {
                     changes.push(Change::inactive(window));
                 }
@@ -214,7 +281,7 @@ impl TextInputState {
                         && !context.has_keyboard_focus())
             {
                 client.finish_composition();
-                while client.take_update().is_some() {}
+                self.discard_updates(window);
                 changes.push(Change::inactive(window));
                 continue;
             }
@@ -223,7 +290,7 @@ impl TextInputState {
             change.active = true;
             change.reset = context.is_none();
             let mut text = None;
-            while let Some(update) = client.take_update() {
+            for update in updates {
                 match update {
                     TextInputUpdate::TextChanged { range, new_len } => {
                         self.ended.borrow_mut().remove(&window);
@@ -245,7 +312,7 @@ impl TextInputState {
                 && client.composition().is_some()
             {
                 client.finish_composition();
-                while client.take_update().is_some() {}
+                self.discard_updates(window);
             }
 
             let focus_changed = context
@@ -318,7 +385,7 @@ impl TextInputState {
                 runner.with_text_input(change.window, |_, client| {
                     if client.composition().is_some() {
                         client.finish_composition();
-                        while client.take_update().is_some() {}
+                        runner.text_input().discard_updates(change.window);
                     }
                 });
             }
@@ -473,7 +540,7 @@ impl Context {
                         }
                         let result = $body;
                         // These are the system's own changes, so it is not told of them.
-                        while $client.take_update().is_some() {}
+                        runner.text_input().discard_updates(window);
                         result
                     });
                     result.unwrap_or(Ok(()))
@@ -520,12 +587,12 @@ impl Context {
                                 // leaves, where the user expects the text to stay.
                                 this.abandoned.set(true);
                                 client.finish_composition();
-                                while client.take_update().is_some() {}
+                                runner.text_input().discard_updates(window);
                                 return Err(Error::empty());
                             }
                             this.text_updating(client, args)?;
                             this.note_composition(client);
-                            while client.take_update().is_some() {}
+                            runner.text_input().discard_updates(window);
                             Ok(())
                         })
                     });
@@ -552,7 +619,7 @@ impl Context {
                             }
                             let range = byte_range(client, selection);
                             client.set_selection(Selection::new(range.start, range.end));
-                            while client.take_update().is_some() {}
+                            runner.text_input().discard_updates(window);
                             Some(())
                         })?
                     });
@@ -612,7 +679,7 @@ impl Context {
                         if !composing {
                             runner.with_text_input(window, |_, client| {
                                 client.finish_composition();
-                                while client.take_update().is_some() {}
+                                runner.text_input().discard_updates(window);
                             });
                         }
                     }
