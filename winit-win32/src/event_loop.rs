@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-mod runner;
+pub(crate) mod runner;
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use std::{fmt, mem, panic, ptr};
 
 use dpi::{PhysicalPosition, PhysicalSize};
+use windo_core::{Handler, Plain};
 use windows_sys::Win32::Foundation::{
     FALSE, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WAIT_FAILED, WPARAM,
 };
@@ -406,6 +407,19 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
+        self.pump_handler_events(timeout, &mut Plain(app))
+    }
+}
+
+impl EventLoop {
+    /// Like `pump_app_events`, with a [`Handler`].
+    ///
+    /// See [`run_handler`](Self::run_handler).
+    pub fn pump_handler_events(
+        &mut self,
+        timeout: Option<Duration>,
+        app: &mut dyn Handler,
+    ) -> PumpStatus {
         // SAFETY: The resetter is not leaked.
         let _app_resetter = unsafe { self.runner.set_app(app) };
 
@@ -440,6 +454,38 @@ impl EventLoopExtRunOnDemand for EventLoop {
         &mut self,
         app: &mut dyn ApplicationHandler,
     ) -> Result<(), EventLoopError> {
+        self.run_handler_on_demand(&mut Plain(app))
+    }
+}
+
+impl EventLoop {
+    /// Run the application, like `run_app`, with a [`Handler`].
+    ///
+    /// The handler's extensions are used directly: its text input document is what the system's
+    /// text input (the Text Services Framework, through `CoreTextEditContext`) reads and edits,
+    /// and no `WindowEvent::Ime` is sent for a window that has one. Windows without a document
+    /// get `WindowEvent::Ime` as before.
+    ///
+    /// Check [`has_text_input`](Self::has_text_input) first.
+    pub fn run_handler(mut self, mut app: Box<dyn Handler>) -> Result<(), EventLoopError> {
+        let result = self.run_handler_on_demand(&mut *app);
+        // SAFETY: ensure that the state is dropped before the exit from the event loop.
+        drop(app);
+        result
+    }
+
+    /// Whether the system's text input can be used on this thread.
+    ///
+    /// If not, the documents of a [`Handler`] are ignored. Run it as an `ApplicationHandler` that
+    /// applies `WindowEvent::Ime` to them instead, as `windo::run_app` does.
+    pub fn has_text_input(&self) -> bool {
+        crate::text_input::is_available()
+    }
+
+    /// Like `run_app_on_demand`, with a [`Handler`].
+    ///
+    /// See [`run_handler`](Self::run_handler).
+    pub fn run_handler_on_demand(&mut self, app: &mut dyn Handler) -> Result<(), EventLoopError> {
         self.runner.clear_exit();
 
         // SAFETY: The resetter is not leaked.
@@ -1588,6 +1634,12 @@ unsafe fn public_window_callback_inner(
 
                 unsafe { move_modal_owner(window, userdata, (*windowpos).x, (*windowpos).y) };
                 unsafe { reposition_owned_windows(window) };
+
+                // The input method positions its windows in screen coordinates.
+                userdata
+                    .event_loop_runner
+                    .text_input()
+                    .window_moved(WindowId::from_raw(window as usize));
             }
 
             // This is necessary for us to still get sent WM_SIZE.

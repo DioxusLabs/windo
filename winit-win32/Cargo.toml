@@ -21,10 +21,13 @@ serde = { workspace = true, optional = true }
 smol_str.workspace = true
 tracing.workspace = true
 winit-common = { workspace = true, features = ["positioner"] }
+text-input-client.workspace = true
+windo-core.workspace = true
 winit-core.workspace = true
 
 # Platform-specific
 unicode-segmentation.workspace = true
+windows = { workspace = true, features = ["Foundation", "UI_Text_Core"] }
 windows-sys = { workspace = true, features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

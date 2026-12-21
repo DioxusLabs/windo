@@ -69,6 +69,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false }
 
 # Windows dependencies.
 unicode-segmentation = "1.7.1"
+windows = "0.62"
 windows-sys = "0.61"
 
 # Linux dependencies.
