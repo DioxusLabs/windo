@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use text_input_client::{Purpose, Selection, TextInputClient, TextInputTraits, TextInputUpdate};
 use windo_core::Handler;
@@ -29,7 +30,7 @@ use windows::UI::Text::Core::{
     CoreTextSelectionUpdatingResult, CoreTextServicesManager, CoreTextTextRequestedEventArgs,
     CoreTextTextUpdatingEventArgs, CoreTextTextUpdatingResult,
 };
-use windows::core::{HSTRING, Ref, Result};
+use windows::core::{Error, HSTRING, Ref, Result};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
@@ -79,6 +80,8 @@ pub(crate) struct TextInputState {
 pub(crate) struct Context {
     hwnd: HWND,
     context: CoreTextEditContext,
+    /// Tells this context from an earlier one of the window, whose events may still arrive.
+    id: u64,
     /// Whether the context was last told that it has focus.
     focused: Cell<bool>,
     /// The input method is composing.
@@ -185,6 +188,20 @@ impl TextInputState {
                 }
                 continue;
             };
+
+            // An input method may delete what it is composing when it is told that the focus
+            // left, where the user expects the text to stay. So the document keeps it, and the
+            // context goes without the input method having a say.
+            if let Some(context) = &context
+                && context.composing.get()
+                && context.focused.get()
+                && !context.has_keyboard_focus()
+            {
+                client.finish_composition();
+                while client.take_update().is_some() {}
+                changes.push(Change::inactive(window));
+                continue;
+            }
 
             let mut change = Change::inactive(window);
             change.active = true;
@@ -340,9 +357,11 @@ impl Context {
     fn new(runner: &Rc<EventLoopRunner>, change: &Change) -> Result<Self> {
         let context = CoreTextServicesManager::GetForCurrentView()?.CreateEditContext()?;
         context.SetInputPaneDisplayPolicy(CoreTextInputPaneDisplayPolicy::Automatic)?;
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let this = Self {
             hwnd: change.window.into_raw() as HWND,
             context,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             focused: Cell::new(false),
             composing: Cell::new(false),
             len_utf16: Cell::new(change.len_utf16),
@@ -408,6 +427,8 @@ impl Context {
     }
 
     fn register(&self, runner: &Rc<EventLoopRunner>, window: WindowId) -> Result<()> {
+        let id = self.id;
+
         /// An event handler that runs `$body` on the window's document, if the handler is free.
         macro_rules! handler {
             (|$this:ident, $client:ident $(, $args:ident: $ty:ty)?| $body:expr) => {{
@@ -418,6 +439,9 @@ impl Context {
                     };
                     $(let $args = _args.ok()?;)?
                     let result = runner.with_text_input(window, |$this, $client| -> Result<()> {
+                        if $this.id != id {
+                            return Ok(());
+                        }
                         let result = $body;
                         // These are the system's own changes, so it is not told of them.
                         while $client.take_update().is_some() {}
@@ -452,6 +476,9 @@ impl Context {
                     let args = args.ok()?;
                     let updated = Weak::upgrade(runner.get()).and_then(|runner| {
                         runner.with_text_input(window, |this, client| -> Result<()> {
+                            if this.id != id {
+                                return Err(Error::empty());
+                            }
                             this.text_updating(client, args)?;
                             while client.take_update().is_some() {}
                             Ok(())
@@ -474,11 +501,15 @@ impl Context {
                     let args = args.ok()?;
                     let selection = args.Selection()?;
                     let updated = Weak::upgrade(runner.get()).and_then(|runner| {
-                        runner.with_text_input(window, |_, client| {
+                        runner.with_text_input(window, |this, client| {
+                            if this.id != id {
+                                return None;
+                            }
                             let range = byte_range(client, selection);
                             client.set_selection(Selection::new(range.start, range.end));
                             while client.take_update().is_some() {}
-                        })
+                            Some(())
+                        })?
                     });
                     args.SetResult(match updated {
                         Some(()) => CoreTextSelectionUpdatingResult::Succeeded,
@@ -526,6 +557,7 @@ impl Context {
                 TypedEventHandler::new(move |_, _| -> Result<()> {
                     if let Some(runner) = Weak::upgrade(runner.get())
                         && let Some(this) = runner.text_input().context(window)
+                        && this.id == id
                     {
                         this.composing.set(composing);
                         if !composing {
