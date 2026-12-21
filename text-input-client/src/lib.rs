@@ -29,6 +29,3 @@ pub use types::{
     Selection, TextAction, TextInputTraits, TextInputUpdate, UpdateQueue,
 };
 pub use window_space::WindowSpace;
-
-#[cfg(test)]
-mod tests;

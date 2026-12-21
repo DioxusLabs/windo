@@ -3,8 +3,7 @@ use text_input_client::{
     Movement, Point, Selection, TextAction, TextInputClient, TextInputClientExt, TextInputUpdate,
     WindowSpace,
 };
-
-use crate::PlainEditorClient;
+use text_input_parley::PlainEditorClient;
 
 type Client = PlainEditorClient<()>;
 
@@ -18,6 +17,7 @@ fn client(text: &str) -> Client {
 }
 
 /// Whether text can be shaped at all: geometry assertions need at least one system font.
+#[allow(clippy::disallowed_macros)]
 fn has_fonts(c: &mut Client) -> bool {
     c.set_selection(Selection::caret(0));
     let before = c.len();

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 
-use crate::*;
+use text_input_client::*;
 
 /// A client that implements only the required methods, to exercise the trait's defaults, and
 /// records how much text was read from it.

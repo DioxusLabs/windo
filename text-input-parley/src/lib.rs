@@ -26,9 +26,6 @@ use text_input_client::{
     TextInputUpdate, UpdateQueue, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
 };
 
-#[cfg(test)]
-mod tests;
-
 /// A [`PlainEditor`] together with the contexts it lays out with, as a [`TextInputClient`].
 ///
 /// See the [crate documentation](crate) for the owned and borrowed forms.
