@@ -21,7 +21,8 @@
 //!   finds what they were asked in the [`WindowAdapter`] that [`create_window`] returns.
 //! - Where the platform has to call the handler itself (for text input: AppKit, UIKit, Android,
 //!   TSF), the backend has its own entry point taking a `Box<dyn Handler>`, and [`run_app`] calls
-//!   it. `winit-appkit` has one (`EventLoop::run_handler`); the others use [`App`] for now.
+//!   it. `winit-appkit` and `winit-win32` have one (`EventLoop::run_handler`); the others use
+//!   [`App`] for now.
 //!
 //! ```no_run
 //! use windo::Handler;
@@ -77,6 +78,14 @@ pub fn run_app(
     #[cfg(target_os = "macos")]
     let event_loop = match event_loop.cast::<winit_appkit::EventLoop>() {
         Ok(event_loop) => return (*event_loop).run_handler(app),
+        Err(event_loop) => event_loop,
+    };
+
+    // Without the system's text input, `App` applies `WindowEvent::Ime` (IMM32) to the document.
+    #[cfg(target_os = "windows")]
+    let event_loop = match event_loop.cast::<winit_win32::EventLoop>() {
+        Ok(event_loop) if event_loop.has_text_input() => return (*event_loop).run_handler(app),
+        Ok(event_loop) => event_loop as Box<dyn EventLoopProvider>,
         Err(event_loop) => event_loop,
     };
 

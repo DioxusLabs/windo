@@ -7,6 +7,8 @@ use std::time::Instant;
 use std::{fmt, mem, panic};
 
 use dpi::PhysicalSize;
+use text_input_client::TextInputClient;
+use windo_core::Handler;
 use windows_sys::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, HWND};
 use windows_sys::Win32::System::Ole::{
     DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop,
@@ -24,9 +26,10 @@ use crate::data_transfer::{
     DataTransferState, DropEffect, DropSource, SourceDataObject, drop_effect_to_dnd_action,
 };
 use crate::event_loop::{GWL_USERDATA, WindowData};
+use crate::text_input::{Context, TextInputState};
 use crate::util::get_window_long;
 
-type EventHandler = Cell<Option<&'static mut (dyn ApplicationHandler + 'static)>>;
+type EventHandler = Cell<Option<&'static mut (dyn Handler + 'static)>>;
 
 pub(super) struct PendingDrag {
     pub(super) window_id: WindowId,
@@ -67,6 +70,9 @@ pub(crate) struct EventLoopRunner {
 
     /// All currently-open windows, for events that are not tied to a single window.
     windows: RefCell<Vec<WindowId>>,
+
+    /// The text input contexts of the windows whose handler has a document.
+    text_input: TextInputState,
 
     /// `Some(_)` while `start_drag` has `DoDragDrop` on the call stack.
     pub(crate) source_drag: Cell<Option<SourceDrag>>,
@@ -139,6 +145,7 @@ impl EventLoopRunner {
             event_buffer: RefCell::new(VecDeque::new()),
             data_transfer: DataTransferState::default(),
             windows: RefCell::new(Vec::new()),
+            text_input: TextInputState::default(),
             source_drag: Cell::new(None),
             pending_drag: RefCell::new(None),
             pending_source_drag_cleanup: Cell::new(None),
@@ -218,6 +225,7 @@ impl EventLoopRunner {
 
     pub(crate) fn unregister_window(&self, id: WindowId) {
         self.windows.borrow_mut().retain(|window| *window != id);
+        self.text_input.forget(id);
     }
 
     pub(super) fn clipboard_window(&self) -> Option<WindowId> {
@@ -238,17 +246,16 @@ impl EventLoopRunner {
     /// with the runner for too long).
     pub(crate) unsafe fn set_app<'app>(
         &self,
-        app: &'app mut (dyn ApplicationHandler + 'app),
+        app: &'app mut (dyn Handler + 'app),
     ) -> impl Drop + 'app {
         // Erase app lifetime, to allow storing on the event loop runner.
         //
         // SAFETY: Caller upholds that the lifetime of the closure is upheld, by not dropping the
         // return type which resets it.
         let f = unsafe {
-            mem::transmute::<
-                &'app mut (dyn ApplicationHandler + 'app),
-                &'static mut (dyn ApplicationHandler + 'static),
-            >(app)
+            mem::transmute::<&'app mut (dyn Handler + 'app), &'static mut (dyn Handler + 'static)>(
+                app,
+            )
         };
 
         let old_event_handler = self.event_handler.replace(Some(f));
@@ -280,6 +287,7 @@ impl EventLoopRunner {
             event_buffer: _,
             data_transfer,
             windows: _,
+            text_input,
             source_drag,
             pending_drag,
             pending_source_drag_cleanup,
@@ -290,6 +298,7 @@ impl EventLoopRunner {
         exit.set(None);
         event_handler.set(None);
         data_transfer.reset();
+        text_input.clear();
         source_drag.set(None);
         pending_drag.take();
         pending_source_drag_cleanup.set(None);
@@ -416,7 +425,15 @@ impl EventLoopRunner {
 
             closure(event_handler, ActiveEventLoop::from_ref(self));
 
+            let mut changes = Vec::new();
+            let windows = self.windows.borrow().clone();
+            self.text_input.poll(event_handler, &windows, &mut changes);
+
             assert!(self.event_handler.replace(Some(event_handler)).is_none());
+
+            // The system is told once the handler is free again, since it may ask for the
+            // document from within the notification.
+            self.text_input.apply(self, changes);
         });
     }
 
@@ -596,5 +613,41 @@ impl Event {
             },
             Self::WakeUp => app.proxy_wake_up(event_loop),
         }
+    }
+}
+
+/// Text input.
+impl EventLoopRunner {
+    /// Run `callback` on the window's text input document.
+    ///
+    /// Returns `None` if the window has no document, or if the handler is in use: the system
+    /// asked for the document from within one of the application's callbacks.
+    pub(crate) fn with_text_input<R>(
+        &self,
+        window: WindowId,
+        callback: impl FnOnce(&Context, &mut dyn TextInputClient) -> R,
+    ) -> Option<R> {
+        let context = self.text_input.context(window)?;
+
+        /// Hands the handler back, also when unwinding.
+        struct Restore<'a>(&'a EventHandler, Option<&'static mut (dyn Handler + 'static)>);
+
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1.take());
+            }
+        }
+
+        let mut handler = Restore(&self.event_handler, Some(self.event_handler.take()?));
+        // A panic must not unwind into the system, so it is kept for the event loop to resume.
+        self.catch_unwind(|| {
+            let client = handler.1.as_mut()?.text_input(window)?;
+            Some(callback(&context, client))
+        })
+        .flatten()
+    }
+
+    pub(crate) fn text_input(&self) -> &TextInputState {
+        &self.text_input
     }
 }

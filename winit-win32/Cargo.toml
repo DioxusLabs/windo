@@ -19,12 +19,15 @@ percent-encoding.workspace = true
 rwh_06.workspace = true
 serde = { workspace = true, optional = true }
 smol_str.workspace = true
+text-input-client.workspace = true
 tracing.workspace = true
+windo-core.workspace = true
 winit-common = { workspace = true, features = ["positioner"] }
 winit-core.workspace = true
 
 # Platform-specific
 unicode-segmentation.workspace = true
+windows = { workspace = true, features = ["Foundation", "UI_Text_Core"] }
 windows-sys = { workspace = true, features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

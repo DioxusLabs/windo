@@ -62,6 +62,10 @@ changelog entry.
   `pump_handler_events()`, which take a `windo::Handler`. While the handler returns a text input
   document for a window, `NSTextInputClient` reads and edits that document directly, and no
   `WindowEvent::Ime` is sent. `windo::run_app()` uses it.
+- On Windows, add `winit_win32::EventLoop::run_handler()`, `run_handler_on_demand()` and
+  `pump_handler_events()`, which take a `windo::Handler`. While the handler returns a text input
+  document for a window, the Text Services Framework reads and edits that document directly
+  through `CoreTextEditContext`, and no `WindowEvent::Ime` is sent. `windo::run_app()` uses it.
 
 ### Fixed
 

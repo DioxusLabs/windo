@@ -78,6 +78,10 @@ impl WindowAdapter {
         if let Some(window) = winit_appkit::windo_window(&*self.window) {
             return Some(window);
         }
+        #[cfg(target_os = "windows")]
+        if let Some(window) = self.window.cast_ref::<winit_win32::Window>() {
+            return Some(window);
+        }
         None
     }
 }

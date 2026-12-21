@@ -10,6 +10,7 @@ use std::{io, panic, ptr};
 use dpi::{
     LogicalPosition, LogicalSize, PhysicalInsets, PhysicalPosition, PhysicalSize, Position, Size,
 };
+use text_input_client::TextInputUpdate;
 use tracing::warn;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, POINTS, RECT, S_OK, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -73,6 +74,7 @@ use crate::icon::{IconType, WinCursor};
 use crate::ime::ImeContext;
 use crate::keyboard::KeyEventBuilder;
 use crate::monitor::MonitorHandle;
+use crate::text_input::SharedPending;
 use crate::window_state::{CursorFlags, SavedWindow, WindowFlags, WindowState};
 use crate::{
     BackdropType, Color, CornerPreference, SelectedCursor, WinIcon, WindowAttributesWindows,
@@ -105,6 +107,25 @@ pub struct Window {
 
     // The events loop proxy.
     thread_executor: event_loop::EventLoopThreadExecutor,
+
+    /// What the windows of the event loop are asked through `windo_core::Window`.
+    text_input: SharedPending,
+}
+
+/// Text input goes to the document that `windo_core::Handler::text_input` returns for the
+/// window, where the event loop has the system's text input
+/// ([`EventLoop::has_text_input`](crate::EventLoop::has_text_input)). The touch keyboard is
+/// left to the system: it follows the focus of the document.
+impl windo_core::Window for Window {
+    fn show_keyboard(&self) {}
+
+    fn hide_keyboard(&self) {}
+
+    fn send_ime_update(&self, update: TextInputUpdate) {
+        // The system is told after the handler callback that is running, since it may call
+        // back into the document.
+        self.text_input.push(self.id(), update);
+    }
 }
 
 impl Window {
@@ -1166,6 +1187,10 @@ impl CoreWindow for Window {
     }
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
+        // The input method's state is that of the application's text input document.
+        if self.text_input.is_active(self.id()) {
+            return Ok(());
+        }
         // NOTE: this is racy way of doing this, but unless we remove the `Send` from the `Window`
         // we can not do much about that.
         let cap = self.window_state.lock().unwrap().ime_capabilities;
@@ -1554,6 +1579,7 @@ impl InitData<'_> {
             window: SyncWindowHandle(window),
             window_state,
             thread_executor: self.runner.create_thread_executor(),
+            text_input: self.runner.text_input().pending(),
         }
     }
 
