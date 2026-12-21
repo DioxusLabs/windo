@@ -1,0 +1,30 @@
+# winit-android-view
+
+A winit backend for Android that runs inside an ordinary `View`, as an alternative to
+`winit-android` (which needs a `NativeActivity` or `GameActivity`).
+
+The application's `ApplicationHandler` is driven directly by the view's callbacks on Android's UI
+thread: there is no second event loop thread, and `EventLoop::run_app` registers the application
+and returns. See the crate documentation for usage.
+
+- `src`: the Rust crate. It is built on the `android-view` crate from
+  [rustview](https://github.com/nicoburns/rustview).
+- `java`: an Android library with one class, `dev.dioxus.windo.WinitView`, a `RustView` whose
+  native peer is this crate. It depends on rustview's Java library through JitPack.
+- `demo`: a demo application.
+
+## Building the demo
+
+With an Android SDK and NDK, `cargo-ndk` and the Rust target for your device installed, from the
+repository root:
+
+```sh
+cargo ndk -t x86_64 -o winit-android-view/demo/java/src/main/jniLibs build -p winit-android-view-demo
+./gradlew :winit-android-view-demo:installDebug
+```
+
+## Limitations
+
+- Text input is limited to showing and hiding the soft keyboard, and key events.
+- Touch input only: no mouse, stylus, or pointer history and event times.
+- One window per view; no accessibility or clipboard integration.

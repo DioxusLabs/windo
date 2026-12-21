@@ -1,0 +1,65 @@
+plugins {
+    id 'com.android.library'
+    id 'maven-publish'
+}
+
+android {
+    namespace 'dev.dioxus.windo'
+
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 25
+        targetSdk 36
+        versionCode 1
+        versionName "0.1.0"
+    }
+
+    sourceSets {
+        main.manifest.srcFile 'AndroidManifest.xml'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
+    }
+}
+
+dependencies {
+    // `RustView`. This must be the same revision as the `android-view` crate that
+    // `winit-android-view` depends on.
+    api 'com.github.nicoburns:rustview:df090a6'
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                from components.release
+
+                groupId = 'dev.dioxus.windo'
+                artifactId = 'winit-android-view'
+                version = '0.1.0'
+
+                pom {
+                    name = 'WinitView'
+                    description = 'The Android view that hosts a winit-android-view application'
+                    url = 'https://github.com/DioxusLabs/windo'
+
+                    licenses {
+                        license {
+                            name = 'The Apache License, Version 2.0'
+                            url = 'http://www.apache.org/licenses/LICENSE-2.0.txt'
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

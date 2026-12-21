@@ -70,6 +70,12 @@ bypass = [
     # `crossfont` still depends (partially transitively) on `winapi`.
     { crate = "winapi-i686-pc-windows-gnu", allow-globs = ["lib/lib*.a"] },
     { crate = "winapi-x86_64-pc-windows-gnu", allow-globs = ["lib/lib*.a"] },
+    # `jni` (used by `winit-android-view` through `android-view`) depends on `windows-sys` 0.45
+    # on Windows.
+    { crate = "windows_i686_gnu@0.42", allow-globs = ["lib/lib*.a"] },
+    { crate = "windows_i686_msvc@0.42", allow-globs = ["lib/*.lib"] },
+    { crate = "windows_x86_64_gnu@0.42", allow-globs = ["lib/lib*.a"] },
+    { crate = "windows_x86_64_msvc@0.42", allow-globs = ["lib/*.lib"] },
 ]
 include-archives = true
 interpreted = "deny"

@@ -8,3 +8,9 @@ rls/
 # NPM package used to run ESLint.
 /src/platform_impl/web/script/node_modules
 /src/platform_impl/web/script/package-lock.json
+
+# Gradle (Android libraries and demos).
+.gradle
+build
+jniLibs
+local.properties
