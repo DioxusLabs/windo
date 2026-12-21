@@ -16,6 +16,7 @@ use objc2_core_foundation::{
 use objc2_foundation::{NSArray, NSNotificationCenter, NSObjectProtocol, NSString};
 use rwh_06::HasDisplayHandle;
 use tracing::debug_span;
+use windo_core::{Handler, Plain};
 use winit_common::core_foundation::{MainRunLoop, MainRunLoopObserver, tracing_observers};
 use winit_common::foundation::create_observer;
 use winit_core::application::ApplicationHandler;
@@ -511,14 +512,8 @@ impl EventLoop {
 }
 
 impl EventLoopProvider for EventLoop {
-    fn run_app(
-        mut self: Box<Self>,
-        mut app: Box<dyn ApplicationHandler>,
-    ) -> Result<(), EventLoopError> {
-        let result = self.run_app_on_demand(&mut *app);
-        // SAFETY: ensure that the state is dropped before the exit from the event loop.
-        drop(app);
-        result
+    fn run_app(self: Box<Self>, app: Box<dyn ApplicationHandler>) -> Result<(), EventLoopError> {
+        (*self).run_handler(Box::new(Plain(app)))
     }
 
     #[inline(always)]
@@ -580,6 +575,26 @@ impl EventLoopExtRunOnDemand for EventLoop {
         &mut self,
         app: &mut dyn ApplicationHandler,
     ) -> Result<(), EventLoopError> {
+        self.run_handler_on_demand(&mut Plain(app))
+    }
+}
+
+impl EventLoop {
+    /// Run the application, like `run_app`, with a [`Handler`].
+    ///
+    /// The handler's extensions are used directly: its text input document is what the system's
+    /// text input (`NSTextInputClient`) reads and edits.
+    pub fn run_handler(mut self, mut app: Box<dyn Handler>) -> Result<(), EventLoopError> {
+        let result = self.run_handler_on_demand(&mut *app);
+        // SAFETY: ensure that the state is dropped before the exit from the event loop.
+        drop(app);
+        result
+    }
+
+    /// Like `run_app_on_demand`, with a [`Handler`].
+    ///
+    /// See [`run_handler`](Self::run_handler).
+    pub fn run_handler_on_demand(&mut self, app: &mut dyn Handler) -> Result<(), EventLoopError> {
         self.app_state.clear_exit();
         self.app_state.set_event_handler(app, || {
             autoreleasepool(|_| {
@@ -611,6 +626,19 @@ impl EventLoopExtPumpEvents for EventLoop {
         &mut self,
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
+    ) -> PumpStatus {
+        self.pump_handler_events(timeout, &mut Plain(app))
+    }
+}
+
+impl EventLoop {
+    /// Like `pump_app_events`, with a [`Handler`].
+    ///
+    /// See [`run_handler`](Self::run_handler).
+    pub fn pump_handler_events(
+        &mut self,
+        timeout: Option<Duration>,
+        app: &mut dyn Handler,
     ) -> PumpStatus {
         self.app_state.set_event_handler(app, || {
             autoreleasepool(|_| {

@@ -10,6 +10,8 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_foundation::NSNotification;
+use text_input_client::{TextInputClient, TextInputUpdate};
+use windo_core::Handler;
 use winit_common::core_foundation::{EventLoopProxy, MainRunLoop};
 use winit_common::event_handler::EventHandler;
 use winit_core::application::ApplicationHandler;
@@ -32,7 +34,7 @@ pub(super) struct AppState {
     activate_ignoring_other_apps: bool,
     run_loop: MainRunLoop,
     event_loop_proxy: Arc<EventLoopProxy>,
-    event_handler: EventHandler,
+    event_handler: EventHandler<dyn Handler>,
     stop_on_launch: Cell<bool>,
     stop_before_wait: Cell<bool>,
     stop_after_wait: Cell<bool>,
@@ -185,10 +187,15 @@ impl AppState {
     /// of the given closure.
     pub fn set_event_handler<R>(
         &self,
-        handler: &mut dyn ApplicationHandler,
+        handler: &mut dyn Handler,
         closure: impl FnOnce() -> R,
     ) -> R {
-        self.event_handler.set(Box::new(handler), closure)
+        let handler: Box<dyn Handler + '_> = Box::new(handler);
+        // SAFETY: `set_static` drops the handler before it returns, so it does not outlive the
+        // borrow that it holds.
+        let handler =
+            unsafe { mem::transmute::<Box<dyn Handler + '_>, Box<dyn Handler + 'static>>(handler) };
+        self.event_handler.set_static(handler, closure)
     }
 
     pub fn event_loop_proxy(&self) -> &Arc<EventLoopProxy> {
@@ -320,7 +327,52 @@ impl AppState {
         callback: impl FnOnce(&mut dyn ApplicationHandler, &ActiveEventLoop),
     ) {
         let event_loop = ActiveEventLoop { app_state: Rc::clone(self), mtm: self.mtm };
-        self.event_handler.handle(|app| callback(app, &event_loop));
+        let mut changes = Vec::new();
+        self.event_handler.handle(|app| {
+            callback(app, &event_loop);
+            self.poll_text_input(app, &mut changes);
+        });
+
+        // The views are told once the handler is free again, since the input context may call
+        // back into the document.
+        for (id, change) in changes {
+            let delegate = self.windows.borrow().get(&id).and_then(|w| w.get(self.mtm).load());
+            if let Some(delegate) = delegate {
+                delegate.view().text_input_changed(change);
+            }
+        }
+    }
+
+    /// Collect what the application did to each window's text input document.
+    fn poll_text_input(
+        &self,
+        app: &mut dyn Handler,
+        changes: &mut Vec<(WindowId, TextInputChange)>,
+    ) {
+        let ids: Vec<WindowId> = self.windows.borrow().keys().copied().collect();
+        for id in ids {
+            let mut change = TextInputChange::default();
+            if let Some(client) = app.text_input(id) {
+                change.active = true;
+                while let Some(update) = client.take_update() {
+                    change.changed = true;
+                    change.reset |= matches!(update, TextInputUpdate::Reset);
+                }
+            }
+            changes.push((id, change));
+        }
+    }
+
+    /// Run `callback` on the window's text input document.
+    ///
+    /// Returns `None` if the window has no document, or if the handler is in use: the system
+    /// asked for the document from within one of the application's callbacks.
+    pub fn with_text_input<R>(
+        &self,
+        window_id: WindowId,
+        callback: impl FnOnce(&mut dyn TextInputClient) -> R,
+    ) -> Option<R> {
+        self.event_handler.try_handle(|app| app.text_input(window_id).map(callback)).flatten()
     }
 
     /// dispatch `NewEvents(Init)` + `Resumed`
@@ -410,6 +462,17 @@ impl AppState {
             .find_map(|(id, window)| window.get(mtm).load()?.has_focus().then_some(*id))
             .or_else(|| windows.iter().find_map(|(id, window)| window.get(mtm).load().map(|_| *id)))
     }
+}
+
+/// What happened to a window's text input document during a handler callback.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct TextInputChange {
+    /// The handler has a document for the window.
+    pub active: bool,
+    /// The document reported an update.
+    pub changed: bool,
+    /// The document reported [`TextInputUpdate::Reset`].
+    pub reset: bool,
 }
 
 /// Returns the minimum `Option<Instant>`, taking into account that `None`

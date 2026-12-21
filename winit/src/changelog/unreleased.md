@@ -58,6 +58,10 @@ changelog entry.
   keeps focus.
 - Add `windo::Handler::keyboard_visibility_changed()`, to learn when the on-screen keyboard is
   shown and what part of the window it covers.
+- On macOS, add `winit_appkit::EventLoop::run_handler()`, `run_handler_on_demand()` and
+  `pump_handler_events()`, which take a `windo::Handler`. While the handler returns a text input
+  document for a window, `NSTextInputClient` reads and edits that document directly, and no
+  `WindowEvent::Ime` is sent. `windo::run_app()` uses it.
 
 ### Fixed
 

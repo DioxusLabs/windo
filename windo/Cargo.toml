@@ -14,3 +14,6 @@ rwh_06.workspace = true
 text-input-client.workspace = true
 windo-core.workspace = true
 winit-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit-appkit.workspace = true
