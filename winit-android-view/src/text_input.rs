@@ -145,6 +145,10 @@ pub(crate) struct TextInput {
     connections: u32,
     /// Updates from the application that were taken ahead of an edit by the input method.
     pending: Pending,
+    /// Whether the soft keyboard was on screen when the view lost input focus. A document that
+    /// went away with the focus and comes back with it gets the keyboard it had, so one that
+    /// was dismissed stays dismissed across a rotation or a visit to another window.
+    visible_at_focus_loss: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -168,6 +172,12 @@ impl Pending {
 }
 
 impl TextInput {
+    pub(crate) fn focus_lost(&mut self, keyboard_visible: bool) {
+        if self.reported.is_some() {
+            self.visible_at_focus_loss = Some(keyboard_visible);
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.reported.is_some()
     }
@@ -186,6 +196,9 @@ impl TextInput {
         let Some(client) = client else {
             self.pending = Pending::default();
             self.batch_depth = 0;
+            if focused {
+                self.visible_at_focus_loss = None;
+            }
             if self.reported.take().is_none() {
                 return Change::default();
             }
@@ -201,7 +214,8 @@ impl TextInput {
 
         let Some(reported) = self.reported else {
             self.reported = Some(current);
-            return Change { restart: true, soft_input: Some(true), selection: None };
+            let show = self.visible_at_focus_loss.take().unwrap_or(true);
+            return Change { restart: true, soft_input: show.then_some(true), selection: None };
         };
         if restart {
             // The new connection's `EditorInfo` carries the selection.

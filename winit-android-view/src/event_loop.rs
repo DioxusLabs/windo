@@ -598,6 +598,9 @@ impl Peer {
             let changed = state.has_focus != has_focus;
             state.has_focus = has_focus;
             drop(state);
+            if changed && !has_focus {
+                this.text_input.focus_lost(this.keyboard.visible);
+            }
             if changed {
                 // Android ends the composition when the view stops being the one served by
                 // the input method.
