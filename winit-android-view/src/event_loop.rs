@@ -10,8 +10,8 @@ use android_view::jni::JNIEnv;
 use android_view::jni::sys::{jint, jlong};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
-    CallbackCtx, Configuration, Context, EditorInfo, InputConnection, KeyEvent, MotionEvent, Rect,
-    SurfaceHolder, View, ViewPeer, WindowInsets, register_view_peer,
+    CallbackCtx, Configuration, Context, EditorInfo, InputConnection, InsetsType, KeyEvent,
+    MotionEvent, Rect, SurfaceHolder, View, ViewPeer, WindowInsets, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
 use text_input_client::{KeyboardState, TextInputClient};
@@ -52,7 +52,8 @@ fn keyboard_state<'local>(
     insets: &WindowInsets<'local>,
     size: PhysicalSize<u32>,
 ) -> KeyboardState {
-    let ime = insets.ime(env);
+    let ime = insets.insets(env, InsetsType::IME);
+    let visible = insets.is_visible(env, InsetsType::IME);
     let (x, y) = view.location_in_window(env);
     let (root_width, root_height) = view.root_view_size(env);
     let (width, height) = (size.width as jint, size.height as jint);
@@ -63,7 +64,7 @@ fn keyboard_state<'local>(
     let y1 = (root_height - y).min(height);
     let occluded = (ime.bottom > 0 && x0 < x1 && y0 < y1)
         .then(|| text_input_client::Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64));
-    KeyboardState::new(ime.visible, occluded)
+    KeyboardState::new(visible, occluded)
 }
 
 fn scale_factor<'local>(env: &mut JNIEnv<'local>, context: &Context<'local>) -> f64 {
