@@ -452,6 +452,17 @@ impl WinitView {
     /// Work out what the on-screen keyboard, at `frame` on the screen, covers of this view.
     /// Returns the state if it is not the one that was returned the last time.
     pub(crate) fn keyboard_state_changed(&self, frame: Option<CGRect>) -> Option<KeyboardState> {
+        // A keyboard that is not docked to the bottom edge of the screen over its whole width
+        // floats over the content (an iPad's floating or split keyboard). The user moves it
+        // out of the way, and the system does not say where to, so it is in view and covers
+        // nothing that the application is to avoid.
+        let docked = frame.zip(self.window()).is_some_and(|(frame, window)| {
+            let screen = window.screen().bounds();
+            // Frames are not exact to the last bit.
+            frame.origin.x <= screen.origin.x + 0.5
+                && frame.origin.x + frame.size.width >= screen.origin.x + screen.size.width - 0.5
+                && frame.origin.y + frame.size.height >= screen.origin.y + screen.size.height - 0.5
+        });
         let covered = frame.and_then(|frame| {
             let screen = self.window()?.screen().coordinateSpace();
             let frame = self.convertRect_fromCoordinateSpace(frame, &screen);
@@ -470,7 +481,15 @@ impl WinitView {
                 )
             })
         });
-        let state = KeyboardState::new(covered.is_some(), covered);
+        // What is left when the keyboard is dismissed or a hardware keyboard is used, is a bar
+        // of shortcuts, or the place of one. Docked it covers the view like a keyboard does,
+        // otherwise it is not a keyboard that is in view.
+        let bar = frame.is_some_and(|frame| frame.size.height < 100.0);
+        let state = if docked {
+            KeyboardState::new(covered.is_some(), covered)
+        } else {
+            KeyboardState::new(covered.is_some() && !bar, None)
+        };
         (self.ivars().keyboard_state.replace(state) != state).then_some(state)
     }
 
