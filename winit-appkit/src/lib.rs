@@ -100,6 +100,14 @@ pub use self::event_loop::{EventLoop, PlatformSpecificEventLoopAttributes};
 use self::monitor::MonitorHandle as AppKitMonitorHandle;
 use self::window::Window as AppKitWindow;
 
+/// The window as a `windo_core::Window`, if this backend created it.
+///
+/// `windo::create_window` uses this; applications get their windows from there.
+pub fn windo_window(window: &dyn Window) -> Option<&dyn windo_core::Window> {
+    let window: &dyn windo_core::Window = window.cast_ref::<AppKitWindow>()?;
+    Some(window)
+}
+
 /// Additional methods on [`Window`] that are specific to MacOS.
 pub trait WindowExtMacOS {
     /// Returns whether or not the window is in simple fullscreen mode.

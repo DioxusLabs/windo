@@ -2,7 +2,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dispatch2::MainThreadBound;
@@ -10,7 +10,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_foundation::NSNotification;
-use text_input_client::{TextInputClient, TextInputUpdate};
+use text_input_client::{TextInputClient, TextInputUpdate, UpdateQueue};
 use windo_core::Handler;
 use winit_common::core_foundation::{EventLoopProxy, MainRunLoop};
 use winit_common::event_handler::EventHandler;
@@ -51,6 +51,9 @@ pub(super) struct AppState {
     wait_timeout: Cell<Option<Instant>>,
     pending_redraw: RefCell<Vec<WindowId>>,
     windows: RefCell<HashMap<WindowId, MainThreadBound<Weak<WindowDelegate>>>>,
+    /// What each window was told through `windo_core::Window::send_ime_update` and its view
+    /// has not heard of yet.
+    text_input_updates: RefCell<HashMap<WindowId, Arc<Mutex<UpdateQueue>>>>,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -92,6 +95,7 @@ impl AppState {
             start_time: Cell::new(None),
             wait_timeout: Cell::new(None),
             windows: Default::default(),
+            text_input_updates: Default::default(),
             pending_redraw: RefCell::new(vec![]),
         });
 
@@ -114,10 +118,30 @@ impl AppState {
         self.windows.borrow_mut().get(&id)?.get_on_main(move |delegate| delegate.load().map(func))
     }
 
-    pub fn register_window(&self, window: &Retained<WindowDelegate>, mtm: MainThreadMarker) {
+    pub fn register_window(
+        &self,
+        window: &Retained<WindowDelegate>,
+        text_input_updates: Arc<Mutex<UpdateQueue>>,
+        mtm: MainThreadMarker,
+    ) {
         let id = window.id();
         let window_downgraded = Weak::from_retained(window);
         self.windows.borrow_mut().insert(id, MainThreadBound::new(window_downgraded, mtm));
+        self.text_input_updates.borrow_mut().insert(id, text_input_updates);
+    }
+
+    /// Take what the window was told changed in its text input document: whether anything
+    /// did, and whether the document was reset.
+    pub fn take_text_input_updates(&self, id: WindowId) -> (bool, bool) {
+        let (mut changed, mut reset) = (false, false);
+        if let Some(updates) = self.text_input_updates.borrow().get(&id) {
+            let mut updates = updates.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            while let Some(update) = updates.pop() {
+                changed = true;
+                reset |= matches!(update, TextInputUpdate::Reset);
+            }
+        }
+        (changed, reset)
     }
 
     // NOTE: This notification will, globally, only be emitted once,
@@ -351,17 +375,9 @@ impl AppState {
     ) {
         let ids: Vec<WindowId> = self.windows.borrow().keys().copied().collect();
         for id in ids {
-            let mut change = TextInputChange::default();
-            if let Some(client) = app.text_input(id) {
-                change.active = true;
-                while let Some(update) = client.take_update() {
-                    change.changed = true;
-                    change.reset |= matches!(update, TextInputUpdate::Reset);
-                }
-            }
-            // There is no on-screen keyboard to show or hide.
-            while app.take_keyboard_request(id).is_some() {}
-            changes.push((id, change));
+            let (changed, reset) = self.take_text_input_updates(id);
+            let active = app.text_input(id).is_some();
+            changes.push((id, TextInputChange { active, changed, reset }));
         }
     }
 
@@ -471,9 +487,9 @@ impl AppState {
 pub(super) struct TextInputChange {
     /// The handler has a document for the window.
     pub active: bool,
-    /// The document reported an update.
+    /// The window was sent an update.
     pub changed: bool,
-    /// The document reported [`TextInputUpdate::Reset`].
+    /// The window was sent [`TextInputUpdate::Reset`].
     pub reset: bool,
 }
 

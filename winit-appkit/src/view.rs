@@ -1190,10 +1190,13 @@ impl WinitView {
 
     /// Let the input method edit the application's text input document.
     fn edit_client(&self, callback: impl FnOnce(&mut dyn TextInputClient)) {
+        let window = (**self).window();
         let edited = self.with_client(false, |client| {
             callback(client);
             // The input method knows about its own edits.
-            while client.take_update().is_some() {}
+            if let Some(window) = &window {
+                self.ivars().app_state.take_text_input_updates(window_id(window));
+            }
             self.ivars().text_input_composing.set(client.composition().is_some());
             true
         });
@@ -1313,6 +1316,11 @@ impl WinitView {
         // `set_ime_allowed`
         *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
         self.ivars().pending_commit.set(false);
+    }
+
+    /// The application has a text input document for this view.
+    pub(super) fn text_input_active(&self) -> bool {
+        self.ivars().text_input_active.get()
     }
 
     pub(super) fn ime_capabilities(&self) -> Option<ImeCapabilities> {

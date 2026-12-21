@@ -1,6 +1,6 @@
 #![allow(clippy::unnecessary_cast)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dispatch2::MainThreadBound;
 use dpi::{Position, Size};
@@ -8,6 +8,7 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::{MainThreadMarker, Message, define_class};
 use objc2_app_kit::{NSPanel, NSResponder, NSWindow};
 use objc2_foundation::NSObject;
+use text_input_client::{TextInputUpdate, UpdateQueue};
 use tracing::trace_span;
 use winit_core::cursor::Cursor;
 use winit_core::error::{CreateWindowError, RequestError};
@@ -26,6 +27,8 @@ pub(crate) struct Window {
     window: MainThreadBound<Retained<NSWindow>>,
     /// The window only keeps a weak reference to this, so we must keep it around here.
     delegate: MainThreadBound<Retained<WindowDelegate>>,
+    /// What the application said changed in its text input document, until the view is told.
+    text_input_updates: Arc<Mutex<UpdateQueue>>,
 }
 
 impl Window {
@@ -36,8 +39,10 @@ impl Window {
         let mtm = window_target.mtm;
         let delegate =
             autoreleasepool(|_| WindowDelegate::new(&window_target.app_state, attributes, mtm))?;
-        window_target.app_state.register_window(&delegate, mtm);
+        let text_input_updates = Arc::<Mutex<UpdateQueue>>::default();
+        window_target.app_state.register_window(&delegate, text_input_updates.clone(), mtm);
         let window = Window {
+            text_input_updates,
             window: MainThreadBound::new(delegate.window().retain(), mtm),
             delegate: MainThreadBound::new(delegate, mtm),
         };
@@ -101,6 +106,23 @@ impl rwh_06::HasWindowHandle for Window {
     fn window_handle(&self) -> Result<rwh_06::WindowHandle<'_>, rwh_06::HandleError> {
         let raw = self.raw_window_handle_rwh_06()?;
         unsafe { Ok(rwh_06::WindowHandle::borrow_raw(raw)) }
+    }
+}
+
+/// Text input goes to the document that `windo_core::Handler::text_input` returns for the
+/// window. There is no on-screen keyboard to show or hide.
+impl windo_core::Window for Window {
+    fn show_keyboard(&self) {}
+
+    fn hide_keyboard(&self) {}
+
+    fn send_ime_update(&self, update: TextInputUpdate) {
+        // The view is told after the handler callback that is running, since the input
+        // context may call back into the document.
+        self.text_input_updates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(update);
     }
 }
 

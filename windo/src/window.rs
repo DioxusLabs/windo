@@ -74,6 +74,10 @@ impl WindowAdapter {
 
     /// The wrapped window, if its backend implements [`Window`] itself.
     fn native(&self) -> Option<&dyn Window> {
+        #[cfg(target_os = "macos")]
+        if let Some(window) = winit_appkit::windo_window(&*self.window) {
+            return Some(window);
+        }
         None
     }
 }
