@@ -18,7 +18,7 @@ ndk-context = []
 
 # Platform-specific
 [target.'cfg(target_os = "android")'.dependencies]
-android-view = { git = "https://github.com/nicoburns/rustview" }
+android-view = { git = "https://github.com/nicoburns/rustview", branch = "devin/1797889026-window-insets" }
 dpi.workspace = true
 libc = "0.2"
 rwh_06.workspace = true

@@ -11,10 +11,10 @@ use android_view::jni::sys::{jint, jlong};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
     CallbackCtx, Configuration, Context, EditorInfo, InputConnection, KeyEvent, MotionEvent, Rect,
-    SurfaceHolder, View, ViewPeer, register_view_peer,
+    SurfaceHolder, View, ViewPeer, WindowInsets, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
-use text_input_client::TextInputClient;
+use text_input_client::{KeyboardRequest, KeyboardState, TextInputClient};
 use windo_core::{Handler, Plain};
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor, CustomCursorSource};
@@ -43,6 +43,28 @@ const COMBINING_ACCENT: u32 = 0x8000_0000;
 const COMBINING_ACCENT_MASK: u32 = 0x7fff_ffff;
 
 type AppSlot = Rc<RefCell<Option<Box<dyn Handler>>>>;
+
+/// The on-screen keyboard and the part of the view that it covers. The view's surface has the
+/// bounds of the view, so this is in surface coordinates.
+fn keyboard_state<'local>(
+    env: &mut JNIEnv<'local>,
+    view: &View<'local>,
+    insets: &WindowInsets<'local>,
+    size: PhysicalSize<u32>,
+) -> KeyboardState {
+    let ime = insets.ime(env);
+    let (x, y) = view.location_in_window(env);
+    let (root_width, root_height) = view.root_view_size(env);
+    let (width, height) = (size.width as jint, size.height as jint);
+    // The input method's window is docked to the bottom of the window.
+    let x0 = (ime.left - x).max(0);
+    let x1 = (root_width - ime.right - x).min(width);
+    let y0 = (root_height - ime.bottom - y).max(0);
+    let y1 = (root_height - y).min(height);
+    let occluded = (ime.bottom > 0 && x0 < x1 && y0 < y1)
+        .then(|| text_input_client::Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64));
+    KeyboardState::new(ime.visible, occluded)
+}
 
 fn scale_factor<'local>(env: &mut JNIEnv<'local>, context: &Context<'local>) -> f64 {
     let resources = context.resources(env);
@@ -379,6 +401,10 @@ struct Peer {
     ignore_volume_keys: bool,
     text_input: TextInput,
     show_soft_input_on_wake_up: bool,
+    /// The on-screen keyboard, as Android last described it.
+    keyboard: KeyboardState,
+    /// What the application was last told through `Handler::keyboard_visibility_changed`.
+    keyboard_reported: KeyboardState,
 }
 
 impl Peer {
@@ -401,6 +427,8 @@ impl Peer {
             ignore_volume_keys: true,
             text_input: TextInput::default(),
             show_soft_input_on_wake_up: false,
+            keyboard: KeyboardState::default(),
+            keyboard_reported: KeyboardState::default(),
         }
     }
 
@@ -450,6 +478,11 @@ impl Peer {
 
         f(self, ctx, &mut *app);
 
+        if self.keyboard != self.keyboard_reported {
+            self.keyboard_reported = self.keyboard;
+            app.keyboard_visibility_changed(&self.active, GLOBAL_WINDOW, self.keyboard);
+        }
+
         if self.active.shared.proxy_wake_up.swap(false, Ordering::AcqRel) {
             app.proxy_wake_up(&self.active);
         }
@@ -465,7 +498,8 @@ impl Peer {
             self.exited = true;
         } else {
             let focused = self.view_focused && self.window_focused;
-            let change = self.text_input.poll(app.text_input(GLOBAL_WINDOW), focused);
+            let mut change = self.text_input.poll(app.text_input(GLOBAL_WINDOW), focused);
+            self.keyboard_requests(&mut *app, &mut change);
             if change.shows() {
                 // The request is ignored if the window is only just being focused, before the
                 // input method is serving the view, so it is repeated after this callback.
@@ -477,6 +511,22 @@ impl Peer {
         }
 
         self.finish_iteration(ctx);
+    }
+
+    /// Takes what the application asks of the on-screen keyboard. This is the only place that
+    /// does.
+    ///
+    /// The application is out of its slot here and the `InputMethodManager` calls are made once
+    /// the peer has been released, so the input method is free to call back into either.
+    fn keyboard_requests(&mut self, app: &mut dyn Handler, change: &mut Change) {
+        while let Some(request) = app.take_keyboard_request(GLOBAL_WINDOW) {
+            match request {
+                KeyboardRequest::Show if self.text_input.is_active() => change.show(),
+                // The document stays, and with it the input connection.
+                KeyboardRequest::Hide => change.hide(),
+                _ => {},
+            }
+        }
     }
 
     /// Executes the requests made through `Window` and arms the callbacks that will start the
@@ -801,10 +851,6 @@ impl ViewPeer for Peer {
                 app.window_event(&this.active, GLOBAL_WINDOW, event);
             }
         });
-        // Like a tap on Android's own text fields, a tap brings the soft keyboard back.
-        if action == MotionAction::Up && self.text_input.is_active() {
-            Change::show().apply(ctx);
-        }
         true
     }
 
@@ -888,6 +934,10 @@ impl ViewPeer for Peer {
         height: jint,
     ) {
         let surface_size = PhysicalSize::new(width as u32, height as u32);
+        // The part of the view under the keyboard changes with the view's bounds.
+        if let Some(insets) = ctx.view.root_window_insets(&mut ctx.env) {
+            self.keyboard = keyboard_state(&mut ctx.env, &ctx.view, &insets, surface_size);
+        }
         let context = ctx.view.context(&mut ctx.env);
         let scale_factor = scale_factor(&mut ctx.env, &context);
         self.iteration(ctx, |this, ctx, app| {
@@ -936,7 +986,21 @@ impl ViewPeer for Peer {
     fn wake_up(&mut self, ctx: &mut CallbackCtx) {
         self.iteration(ctx, |_, _, _| {});
         if std::mem::take(&mut self.show_soft_input_on_wake_up) && self.text_input.is_active() {
-            Change::show().apply(ctx);
+            let mut change = Change::default();
+            change.show();
+            change.apply(ctx);
+        }
+    }
+
+    fn on_apply_window_insets<'local>(
+        &mut self,
+        ctx: &mut CallbackCtx<'local>,
+        insets: &WindowInsets<'local>,
+    ) {
+        let size = self.active.shared.state.lock().unwrap().surface_size;
+        self.keyboard = keyboard_state(&mut ctx.env, &ctx.view, insets, size);
+        if self.keyboard != self.keyboard_reported {
+            self.iteration(ctx, |_, _, _| {});
         }
     }
 

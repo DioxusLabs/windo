@@ -1,7 +1,8 @@
 //! A Parley text field in a `WinitView`, edited through `TextInputClient` by Android's input
 //! method. This is `text-input-parley`'s `text_field` example, as an Android library.
 //!
-//! The bar at the top of the view inserts text at the start of the document when it is tapped,
+//! The left half of the bar at the top of the view inserts text at the start of the document when
+//! it is tapped, and the right half hides the on-screen keyboard while the field keeps focus,
 //! as an edit that does not come from the input method. Every change is logged.
 
 #![cfg(target_os = "android")]
@@ -14,7 +15,8 @@ use parley::{
     StyleProperty,
 };
 use text_input_client::{
-    Point, Selection, TextInputClient, TextInputTraits, TextInputUpdate, WindowSpace,
+    KeyboardRequest, KeyboardState, Point, Selection, TextInputClient, TextInputTraits,
+    TextInputUpdate, WindowSpace,
 };
 use text_input_parley::PlainEditorClient;
 use vello_cpu::kurbo::{Affine, Rect};
@@ -35,6 +37,7 @@ const FONT_SIZE: f32 = 20.0;
 /// The height of the bar that makes an edit of the application's own, in logical pixels.
 const BAR: f64 = 72.0;
 const BAR_COLOR: Color = Color::from_rgb8(0x3b, 0x6e, 0xa5);
+const HIDE_COLOR: Color = Color::from_rgb8(0x8a, 0x3b, 0x3b);
 
 const BACKGROUND: Color = Color::from_rgb8(0xfb, 0xfa, 0xf7);
 const SELECTION: Color = Color::from_rgb8(0xb5, 0xd5, 0xff);
@@ -71,6 +74,12 @@ struct App {
     focused: bool,
     /// The state of the editor that was last drawn.
     drawn: Option<Generation>,
+    /// What to ask of the on-screen keyboard after this callback.
+    keyboard_request: Option<KeyboardRequest>,
+    /// The top of the part of the surface that the on-screen keyboard covers.
+    keyboard_top: Option<f64>,
+    /// How far the text is scrolled up, in physical pixels.
+    scroll: f64,
 }
 
 impl App {
@@ -94,6 +103,9 @@ impl App {
             drag_anchor: None,
             focused: false,
             drawn: None,
+            keyboard_request: None,
+            keyboard_top: None,
+            scroll: 0.0,
         }
     }
 
@@ -120,11 +132,43 @@ impl App {
         let editor = self.field.inner_mut().editor_mut();
         editor.set_scale(scale as f32);
         editor.set_width(Some((width as f64 - 2.0 * padding).max(1.0) as f32));
-        self.field.set_origin(Point::new(padding, BAR * scale + padding));
+        self.field.set_origin(Point::new(padding, BAR * scale + padding - self.scroll));
 
         // The editor was changed directly, so the client has to be told.
         self.field.inner_mut().notify(TextInputUpdate::LayoutChanged);
         graphics.window.request_redraw();
+    }
+
+    /// Scroll the text so that the caret is below the bar and above the on-screen keyboard.
+    fn scroll_to_caret(&mut self) {
+        let Some(graphics) = &self.graphics else {
+            return;
+        };
+        let scale = graphics.window.scale_factor();
+        let padding = PADDING * scale;
+        let top = BAR * scale + padding;
+        let height = graphics.window.surface_size().height as f64;
+        let bottom = self.keyboard_top.unwrap_or(height).min(height) - padding;
+        let focus = self.field.selection().focus;
+        let Some(caret) = self.field.rect_for_range(focus..focus) else {
+            return;
+        };
+        let mut scroll = self.scroll;
+        if caret.y1 > bottom {
+            scroll += caret.y1 - bottom;
+        }
+        if caret.y0 + self.scroll - scroll < top {
+            scroll -= top - (caret.y0 + self.scroll - scroll);
+        }
+        let scroll = scroll.max(0.0).round();
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            self.field.set_origin(Point::new(padding, top - scroll));
+            // The text moved in the window, which the input method is told like any other
+            // change of layout.
+            self.field.inner_mut().notify(TextInputUpdate::LayoutChanged);
+            graphics.window.request_redraw();
+        }
     }
 
     fn draw(&mut self) {
@@ -139,9 +183,6 @@ impl App {
         renderer.reset();
         renderer.set_paint(BACKGROUND);
         renderer.fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
-
-        renderer.set_paint(BAR_COLOR);
-        renderer.fill_rect(&Rect::new(0.0, 0.0, width as f64, BAR * scale));
 
         // Selection, composition and caret, in window space, straight from the trait.
         let selection = field.selection();
@@ -210,6 +251,12 @@ impl App {
         }
         renderer.set_transform(Affine::IDENTITY);
 
+        // The bar, over whatever text is scrolled under it. Its right half hides the keyboard.
+        renderer.set_paint(BAR_COLOR);
+        renderer.fill_rect(&Rect::new(0.0, 0.0, width as f64 / 2.0, BAR * scale));
+        renderer.set_paint(HIDE_COLOR);
+        renderer.fill_rect(&Rect::new(width as f64 / 2.0, 0.0, width as f64, BAR * scale));
+
         renderer.flush();
         renderer.render(&mut graphics.pixmap, &mut self.resources);
         let mut buffer = graphics.surface.buffer_mut().expect("the surface's buffer");
@@ -269,11 +316,21 @@ impl ApplicationHandler for App {
             } => match state {
                 ElementState::Pressed => {
                     let scale = self.graphics.as_ref().map_or(1.0, |g| g.window.scale_factor());
+                    let width = self.graphics.as_ref().map_or(0, |g| g.window.surface_size().width);
                     if position.y < BAR * scale {
-                        // An edit that the input method did not make. The client reports it.
-                        self.field.replace(0..0, "[app] ");
+                        if position.x < width as f64 / 2.0 {
+                            // An edit that the input method did not make. The client reports
+                            // it.
+                            self.field.replace(0..0, "[app] ");
+                        } else {
+                            // The field keeps focus, and keys of a hardware keyboard still
+                            // edit it.
+                            self.keyboard_request = Some(KeyboardRequest::Hide);
+                        }
                         return;
                     }
+                    // A tap on the field brings back a keyboard that was dismissed.
+                    self.keyboard_request = Some(KeyboardRequest::Show);
                     let Some(offset) = self.field.hit_test(Point::new(position.x, position.y))
                     else {
                         return;
@@ -316,6 +373,7 @@ impl App {
         let text = self.field.text(0..self.field.len());
         let (selection, composition) = (self.field.selection(), self.field.composition());
         log::info!("{text:?} {selection:?} composition {composition:?}");
+        self.scroll_to_caret();
         if let Some(graphics) = &self.graphics {
             graphics.window.request_redraw();
         }
@@ -326,6 +384,16 @@ impl Handler for App {
     fn text_input(&mut self, _: WindowId) -> Option<&mut dyn TextInputClient> {
         // Returning the document is what turns the input method on.
         self.focused.then_some(&mut self.field as &mut dyn TextInputClient)
+    }
+
+    fn take_keyboard_request(&mut self, _: WindowId) -> Option<KeyboardRequest> {
+        self.keyboard_request.take()
+    }
+
+    fn keyboard_visibility_changed(&mut self, _: &dyn ActiveEventLoop, _: WindowId, keyboard: KeyboardState) {
+        log::info!("keyboard {keyboard:?}");
+        self.keyboard_top = keyboard.occluded.map(|occluded| occluded.y0);
+        self.scroll_to_caret();
     }
 
     // How `windo` reaches the window to update the input method.

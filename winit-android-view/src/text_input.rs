@@ -83,9 +83,14 @@ pub(crate) struct Change {
 }
 
 impl Change {
-    /// Shows the soft keyboard, as a tap on a text field does.
-    pub(crate) fn show() -> Self {
-        Self { soft_input: Some(true), ..Self::default() }
+    /// Shows the soft keyboard.
+    pub(crate) fn show(&mut self) {
+        self.soft_input = Some(true);
+    }
+
+    /// Hides the soft keyboard. The view keeps serving the input method.
+    pub(crate) fn hide(&mut self) {
+        self.soft_input = Some(false);
     }
 
     pub(crate) fn shows(&self) -> bool {
