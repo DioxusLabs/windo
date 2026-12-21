@@ -70,8 +70,8 @@ pub trait Handler: ApplicationHandler {
 /// for.
 ///
 /// `windo` creates these. The methods can be called at any time, from any thread and from
-/// inside a handler callback: they only record what was asked, and the system acts on it once
-/// the handler callback that is running, if any, has returned.
+/// inside a handler callback: they only record what was asked. The system acts on it after
+/// the handler callback that is running or, when called from elsewhere, after the next one.
 pub trait Window: WinitWindow {
     /// Show the on-screen keyboard for the document that has focus.
     ///
