@@ -38,9 +38,9 @@ const SCAN_CHUNK: usize = 256;
 ///
 /// # Notifications
 ///
-/// When the application changes anything this trait exposes other than through the trait, it
-/// must tell the system with a [`TextInputUpdate`](crate::TextInputUpdate). Platform adapters
-/// never need to be told about changes they made themselves.
+/// The system learns of changes by polling [`take_update`](Self::take_update). An
+/// implementation records every change to what this trait exposes there, including those made
+/// other than through the trait. Platform adapters drop the changes they made themselves.
 pub trait TextInputClient {
     // --- Document ---
 
@@ -344,8 +344,8 @@ pub trait TextInputClientExt: TextInputClient {
         self.composition().unwrap_or_else(|| self.selection().range())
     }
 
-    /// [`delete_surrounding`](Self::delete_surrounding) with lengths in UTF-16 code units, as
-    /// Android's `deleteSurroundingText` counts them.
+    /// [`delete_surrounding`](TextInputClient::delete_surrounding) with lengths in UTF-16 code
+    /// units, as Android's `deleteSurroundingText` counts them.
     fn delete_surrounding_utf16(&mut self, before: usize, after: usize) {
         let mut keep = self.selection().range();
         if let Some(composition) = self.composition() {
