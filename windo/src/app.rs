@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use text_input_client::TextInputUpdate;
+use text_input_client::{KeyboardRequest, TextInputUpdate};
 use windo_core::Handler;
 use winit_core::application::ApplicationHandler;
 use winit_core::application::macos::ApplicationHandlerExtMacOS;
@@ -34,7 +34,14 @@ struct WindowState {
     sent: Option<ImeRequestData>,
     /// The backend refused to enable the input method.
     unsupported: bool,
+    /// The application dismissed the on-screen keyboard of the focused document.
+    keyboard_hidden: bool,
 }
+
+/// Whether enabling the input method is what shows the on-screen keyboard, which makes
+/// disabling it the only way winit has to dismiss the keyboard. Elsewhere there is no keyboard
+/// to control, and the input method stays enabled.
+const IME_IS_KEYBOARD: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
 /// Runs a [`Handler`] on any winit backend, as an ordinary [`ApplicationHandler`].
 ///
@@ -49,6 +56,10 @@ struct WindowState {
 /// document is asked what changed
 /// ([`TextInputClient::take_update`](text_input_client::TextInputClient::take_update)) and the
 /// input method is told.
+///
+/// winit has no interface to the on-screen keyboard other than enabling the input method. So
+/// [`Handler::take_keyboard_request`] disables and enables the input method on Android and iOS
+/// and does nothing elsewhere, and [`Handler::keyboard_changed`] is never called.
 #[derive(Debug)]
 pub struct App<H> {
     handler: H,
@@ -84,6 +95,11 @@ impl<H: Handler> App<H> {
                     reset |= matches!(update, TextInputUpdate::Reset);
                 }
             }
+            while let Some(request) = self.handler.take_keyboard_request(id) {
+                if IME_IS_KEYBOARD && let Some(state) = self.windows.get_mut(&id) {
+                    state.keyboard_hidden = request == KeyboardRequest::Hide;
+                }
+            }
             self.sync(id, changed, reset);
         }
     }
@@ -98,10 +114,18 @@ impl<H: Handler> App<H> {
             return;
         }
         let data = match self.handler.text_input(id) {
+            Some(_) if state.keyboard_hidden && state.sent.is_none() => return,
+            Some(_) if state.keyboard_hidden => None,
             Some(_) if !changed && state.sent.is_some() => return,
             Some(client) => Some(ime_request_data(client)),
-            None if state.sent.is_none() => return,
-            None => None,
+            None => {
+                // The next document to get focus shows the keyboard again.
+                state.keyboard_hidden = false;
+                if state.sent.is_none() {
+                    return;
+                }
+                None
+            },
         };
         let (disable, request) = plan_requests(state.sent.as_ref(), reset, data.as_ref());
         if disable {

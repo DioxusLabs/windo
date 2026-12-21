@@ -8,6 +8,11 @@
 //! which reports the application's own changes from [`TextInputClient::take_update`]. Nothing
 //! is called on the window: text input is on for as long as `text_input` returns a document.
 //!
+//! The on-screen keyboard follows the document. An application can dismiss and show it while
+//! the document keeps focus with
+//! [`Handler::take_keyboard_request`](crate::Handler::take_keyboard_request), and is told where
+//! it is by [`Handler::keyboard_changed`](crate::Handler::keyboard_changed).
+//!
 //! On backends with a push-model interface (X11 and Wayland, and for now every other backend)
 //! [`App`](crate::App) translates between the two, and needs
 //! [`Handler::window`](crate::Handler::window) to reach the window. The translation itself
@@ -18,7 +23,9 @@ mod key;
 mod translate;
 
 pub use key::{action_for_key, apply_key_event};
-pub use text_input_client::{self, TextInputClient, TextInputUpdate};
+pub use text_input_client::{
+    self, KeyboardRequest, KeyboardState, TextInputClient, TextInputUpdate,
+};
 pub use translate::{
     apply_ime_event, cursor_area, hint_and_purpose, ime_request_data, surrounding_text,
 };

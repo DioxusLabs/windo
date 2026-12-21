@@ -22,7 +22,8 @@ use parley::{
     StyleProperty,
 };
 use text_input_client::{
-    Point, Selection, TextInputClient, TextInputTraits, TextInputUpdate, WindowSpace,
+    KeyboardRequest, KeyboardState, Point, Selection, TextInputClient, TextInputTraits,
+    TextInputUpdate, WindowSpace,
 };
 use text_input_parley::PlainEditorClient;
 use vello_cpu::kurbo::{Affine, Rect};
@@ -75,6 +76,8 @@ struct App {
     focused: bool,
     /// The state of the editor that was last drawn.
     drawn: Option<Generation>,
+    /// What to ask of the on-screen keyboard after this callback.
+    keyboard_request: Option<KeyboardRequest>,
 }
 
 impl App {
@@ -98,6 +101,7 @@ impl App {
             drag_anchor: None,
             focused: false,
             drawn: None,
+            keyboard_request: None,
         }
     }
 
@@ -267,6 +271,8 @@ impl ApplicationHandler for App {
                 ..
             } => match state {
                 ElementState::Pressed => {
+                    // A tap on the field brings back a keyboard that the user dismissed.
+                    self.keyboard_request = Some(KeyboardRequest::Show);
                     let Some(offset) = self.field.hit_test(Point::new(position.x, position.y))
                     else {
                         return;
@@ -321,6 +327,18 @@ impl Handler for App {
     fn text_input(&mut self, _: WindowId) -> Option<&mut dyn TextInputClient> {
         // Returning the document is what turns the input method on.
         self.focused.then_some(&mut self.field as &mut dyn TextInputClient)
+    }
+
+    fn take_keyboard_request(&mut self, _: WindowId) -> Option<KeyboardRequest> {
+        self.keyboard_request.take()
+    }
+
+    fn keyboard_changed(&mut self, _: &dyn ActiveEventLoop, _: WindowId, keyboard: KeyboardState) {
+        // An application with a scrolling document would move the caret out of
+        // `keyboard.occluded` here.
+        if std::env::var_os("TEXT_FIELD_LOG").is_some() {
+            eprintln!("keyboard {keyboard:?}");
+        }
     }
 
     // How `windo` reaches the window to update the input method.

@@ -293,3 +293,36 @@ impl UpdateQueue {
         self.0.is_empty()
     }
 }
+
+/// What the application asks of the on-screen keyboard.
+///
+/// The keyboard is shown when a document gets focus and hidden when it loses it, without any
+/// request. These are for changing that while the document keeps focus.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyboardRequest {
+    /// Show the keyboard, for example when the user taps the focused field after dismissing
+    /// it. Ignored while no document has focus.
+    Show,
+    /// Dismiss the keyboard. The document keeps focus and, where the platform allows it,
+    /// still receives text from a hardware keyboard.
+    Hide,
+}
+
+/// The state of the on-screen keyboard of a window.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct KeyboardState {
+    /// Whether the keyboard is on screen.
+    pub visible: bool,
+    /// The part of the window that the keyboard covers, in the space the document reports
+    /// its geometry in. `None` if it covers none of it, which a floating or undocked keyboard
+    /// can do while visible.
+    pub occluded: Option<Rect>,
+}
+
+impl KeyboardState {
+    pub const fn new(visible: bool, occluded: Option<Rect>) -> Self {
+        Self { visible, occluded }
+    }
+}

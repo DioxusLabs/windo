@@ -3,7 +3,7 @@
 //! This crate only holds the [`Handler`] trait, so that winit backends can accept one without
 //! depending on `windo`, which depends on them. Applications use it through `windo`.
 
-use text_input_client::TextInputClient;
+use text_input_client::{KeyboardRequest, KeyboardState, TextInputClient};
 use winit_core::application::ApplicationHandler;
 use winit_core::application::macos::ApplicationHandlerExtMacOS;
 use winit_core::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -31,6 +31,40 @@ pub trait Handler: ApplicationHandler {
     fn text_input(&mut self, window: WindowId) -> Option<&mut dyn TextInputClient> {
         let _ = window;
         None
+    }
+
+    /// What the application asks of the on-screen keyboard of `window`, if anything.
+    ///
+    /// The keyboard is shown when [`text_input`](Self::text_input) starts returning a document
+    /// and hidden when it stops, so most applications need not implement this. It is for
+    /// dismissing the keyboard while the document keeps focus ([`KeyboardRequest::Hide`]) and
+    /// for bringing it back ([`KeyboardRequest::Show`]), for example when the user taps the
+    /// field after closing the keyboard: the system does not show it again by itself.
+    ///
+    /// This is called after every handler callback until it returns `None`, so record a
+    /// request where it arises and return each one once. Requests are no-ops where there is
+    /// no on-screen keyboard to control.
+    fn take_keyboard_request(&mut self, window: WindowId) -> Option<KeyboardRequest> {
+        let _ = window;
+        None
+    }
+
+    /// The on-screen keyboard of `window` appeared, went away or changed size, whether the
+    /// application or the user caused it.
+    ///
+    /// [`KeyboardState::occluded`] is in the window's surface coordinates, in physical pixels.
+    /// An application that scrolls its document out from under the keyboard reports that as
+    /// [`TextInputUpdate::LayoutChanged`](text_input_client::TextInputUpdate::LayoutChanged),
+    /// as for any other scroll.
+    ///
+    /// Only backends that know about the keyboard call this.
+    fn keyboard_changed(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window: WindowId,
+        keyboard: KeyboardState,
+    ) {
+        let _ = (event_loop, window, keyboard);
     }
 
     /// The window with the given id.
@@ -108,6 +142,19 @@ macro_rules! forward_handler {
         impl<H: Handler + ?Sized> Handler for $ty {
             fn text_input(&mut self, window: WindowId) -> Option<&mut dyn TextInputClient> {
                 (**self).text_input(window)
+            }
+
+            fn take_keyboard_request(&mut self, window: WindowId) -> Option<KeyboardRequest> {
+                (**self).take_keyboard_request(window)
+            }
+
+            fn keyboard_changed(
+                &mut self,
+                event_loop: &dyn ActiveEventLoop,
+                window: WindowId,
+                keyboard: KeyboardState,
+            ) {
+                (**self).keyboard_changed(event_loop, window, keyboard);
             }
 
             fn window(&self, window: WindowId) -> Option<&dyn Window> {
