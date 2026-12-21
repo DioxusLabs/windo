@@ -457,14 +457,15 @@ impl Peer {
         app.about_to_wait(&self.active);
 
         if self.active.exiting() {
-            self.text_input.poll(None).apply(ctx);
+            self.text_input.poll(None, true).apply(ctx);
             if self.has_surface {
                 app.destroy_surfaces(&self.active);
             }
             drop(app);
             self.exited = true;
         } else {
-            let change = self.text_input.poll(app.text_input(GLOBAL_WINDOW));
+            let focused = self.view_focused && self.window_focused;
+            let change = self.text_input.poll(app.text_input(GLOBAL_WINDOW), focused);
             if change.shows() {
                 // The request is ignored if the window is only just being focused, before the
                 // input method is serving the view, so it is repeated after this callback.

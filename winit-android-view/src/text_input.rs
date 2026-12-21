@@ -169,11 +169,22 @@ impl TextInput {
 
     /// Compares the document with what the input method knows, after the application's
     /// callbacks of an iteration have run.
-    pub(crate) fn poll(&mut self, client: Option<&mut dyn TextInputClient>) -> Change {
+    ///
+    /// `focused` is whether the view has input focus. A document that goes away with the focus
+    /// leaves the soft keyboard to Android: the focus may have gone to a window of the input
+    /// method itself, which hiding the keyboard would dismiss.
+    pub(crate) fn poll(
+        &mut self,
+        client: Option<&mut dyn TextInputClient>,
+        focused: bool,
+    ) -> Change {
         let Some(client) = client else {
             self.pending = Pending::default();
             self.batch_depth = 0;
             if self.reported.take().is_none() {
+                return Change::default();
+            }
+            if !focused {
                 return Change::default();
             }
             return Change { restart: true, soft_input: Some(false), selection: None };
