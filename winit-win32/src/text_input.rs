@@ -206,6 +206,14 @@ impl TextInputState {
                 }
             }
 
+            // The input method ended its composition while the document was out of reach.
+            if context.as_ref().is_some_and(|context| !context.composing.get())
+                && client.composition().is_some()
+            {
+                client.finish_composition();
+                while client.take_update().is_some() {}
+            }
+
             let focus_changed = context
                 .as_ref()
                 .is_some_and(|context| context.focused.get() != context.has_keyboard_focus());
@@ -271,6 +279,14 @@ impl TextInputState {
 
             if let Err(error) = context.notify(&change) {
                 tracing::warn!("failed to notify the text input context: {error}");
+            }
+            if !context.composing.get() {
+                runner.with_text_input(change.window, |_, client| {
+                    if client.composition().is_some() {
+                        client.finish_composition();
+                        while client.take_update().is_some() {}
+                    }
+                });
             }
         }
     }
@@ -364,6 +380,8 @@ impl Context {
                 self.context.NotifyFocusEnter()?;
             } else {
                 self.context.NotifyFocusLeave()?;
+                // Losing focus ends the composition, without `CompositionCompleted`.
+                self.composing.set(false);
             }
         }
         Ok(())
@@ -499,16 +517,30 @@ impl Context {
             }
         ))?;
 
-        context.CompositionStarted(&handler!(|this, client| {
-            this.composing.set(true);
-            Ok(())
-        }))?;
-
-        context.CompositionCompleted(&handler!(|this, client| {
-            this.composing.set(false);
-            client.finish_composition();
-            Ok(())
-        }))?;
+        // These two are recorded even when the handler is in use. `poll` brings the document in
+        // line when it next has it.
+        macro_rules! composition {
+            ($composing:literal) => {{
+                let composing = $composing;
+                let runner = ThreadBound::new(Rc::downgrade(runner));
+                TypedEventHandler::new(move |_, _| -> Result<()> {
+                    if let Some(runner) = Weak::upgrade(runner.get())
+                        && let Some(this) = runner.text_input().context(window)
+                    {
+                        this.composing.set(composing);
+                        if !composing {
+                            runner.with_text_input(window, |_, client| {
+                                client.finish_composition();
+                                while client.take_update().is_some() {}
+                            });
+                        }
+                    }
+                    Ok(())
+                })
+            }};
+        }
+        context.CompositionStarted(&composition!(true))?;
+        context.CompositionCompleted(&composition!(false))?;
 
         Ok(())
     }
