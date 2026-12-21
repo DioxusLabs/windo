@@ -84,6 +84,9 @@ pub(crate) struct Context {
     id: u64,
     /// Whether the context was last told that it has focus.
     focused: Cell<bool>,
+    /// The input method tried to change the document after the focus left. The context is to be
+    /// replaced, as it no longer agrees with the document.
+    abandoned: Cell<bool>,
     /// The input method is composing.
     composing: Cell<bool>,
     /// The length of the document in UTF-16 code units, as the system last saw it.
@@ -189,13 +192,14 @@ impl TextInputState {
                 continue;
             };
 
-            // An input method may delete what it is composing when it is told that the focus
-            // left, where the user expects the text to stay. So the document keeps it, and the
-            // context goes without the input method having a say.
+            // An input method may delete what it is composing when the focus leaves, where the
+            // user expects the text to stay. So the document keeps it, and the context goes
+            // without the input method having a say.
             if let Some(context) = &context
-                && context.composing.get()
-                && context.focused.get()
-                && !context.has_keyboard_focus()
+                && (context.abandoned.get()
+                    || context.composing.get()
+                        && context.focused.get()
+                        && !context.has_keyboard_focus())
             {
                 client.finish_composition();
                 while client.take_update().is_some() {}
@@ -363,6 +367,7 @@ impl Context {
             context,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             focused: Cell::new(false),
+            abandoned: Cell::new(false),
             composing: Cell::new(false),
             len_utf16: Cell::new(change.len_utf16),
         };
@@ -479,6 +484,14 @@ impl Context {
                             if this.id != id {
                                 return Err(Error::empty());
                             }
+                            if !this.has_keyboard_focus() {
+                                // An input method may delete what it is composing when the focus
+                                // leaves, where the user expects the text to stay.
+                                this.abandoned.set(true);
+                                client.finish_composition();
+                                while client.take_update().is_some() {}
+                                return Err(Error::empty());
+                            }
                             this.text_updating(client, args)?;
                             while client.take_update().is_some() {}
                             Ok(())
@@ -502,7 +515,7 @@ impl Context {
                     let selection = args.Selection()?;
                     let updated = Weak::upgrade(runner.get()).and_then(|runner| {
                         runner.with_text_input(window, |this, client| {
-                            if this.id != id {
+                            if this.id != id || this.abandoned.get() {
                                 return None;
                             }
                             let range = byte_range(client, selection);
