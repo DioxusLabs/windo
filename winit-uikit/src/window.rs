@@ -16,6 +16,7 @@ use objc2_ui_kit::{
     UIApplication, UICoordinateSpace, UIEdgeInsets, UIResponder, UIScreen,
     UIScreenOverscanCompensation, UIView, UIViewController, UIWindow,
 };
+use text_input_client::TextInputUpdate;
 use tracing::{debug, debug_span, warn};
 use winit_core::cursor::Cursor;
 use winit_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
@@ -29,6 +30,7 @@ use winit_core::window::{
 };
 
 use super::app_state::EventWrapper;
+use super::text_input::TextInputRequests;
 use super::view::WinitView;
 use super::view_controller::WinitViewController;
 use super::{app_state, monitor};
@@ -456,6 +458,10 @@ impl Inner {
     /// [objc2_ui_kit::UIKeyInput], the keyboard will be shown.
     /// <https://developer.apple.com/documentation/uikit/uiresponder/1621113-becomefirstresponder>
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
+        // The input method's state is that of the application's text input document.
+        if self.view.text_input_active() {
+            return Ok(());
+        }
         let mut current_caps = self.ime_capabilities.lock().unwrap();
         match request {
             ImeRequest::Enable(enable) => {
@@ -561,6 +567,8 @@ impl Inner {
 #[derive(Debug)]
 pub struct Window {
     inner: MainThreadBound<Inner>,
+    /// What the application asks through `windo_core::Window`, until the view acts on it.
+    text_input_requests: Arc<Mutex<TextInputRequests>>,
 }
 
 impl Window {
@@ -649,7 +657,8 @@ impl Window {
         if inner.window.is_none() && window_attributes.visible {
             inner.present_dialog();
         }
-        Ok(Window { inner: MainThreadBound::new(inner, mtm) })
+        let text_input_requests = inner.view.text_input_requests().clone();
+        Ok(Window { inner: MainThreadBound::new(inner, mtm), text_input_requests })
     }
 
     pub(crate) fn maybe_wait_on_main<R: Send>(&self, f: impl FnOnce(&Inner) -> R + Send) -> R {
@@ -719,6 +728,22 @@ impl rwh_06::HasWindowHandle for Window {
     fn window_handle(&self) -> Result<rwh_06::WindowHandle<'_>, rwh_06::HandleError> {
         let raw = self.raw_window_handle_rwh_06()?;
         unsafe { Ok(rwh_06::WindowHandle::borrow_raw(raw)) }
+    }
+}
+
+/// Text input goes to the document that `windo_core::Handler::text_input` returns for the
+/// window. What is asked here is acted on after the handler callback that is running.
+impl windo_core::Window for Window {
+    fn show_keyboard(&self) {
+        TextInputRequests::set_keyboard(&self.text_input_requests, true);
+    }
+
+    fn hide_keyboard(&self) {
+        TextInputRequests::set_keyboard(&self.text_input_requests, false);
+    }
+
+    fn send_ime_update(&self, update: TextInputUpdate) {
+        TextInputRequests::send_update(&self.text_input_requests, update);
     }
 }
 

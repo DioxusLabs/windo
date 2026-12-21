@@ -78,6 +78,10 @@ impl WindowAdapter {
         if let Some(window) = winit_appkit::windo_window(&*self.window) {
             return Some(window);
         }
+        #[cfg(all(target_vendor = "apple", not(target_os = "macos")))]
+        if let Some(window) = winit_uikit::windo_window(&*self.window) {
+            return Some(window);
+        }
         None
     }
 }

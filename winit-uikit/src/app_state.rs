@@ -16,14 +16,16 @@ use objc2_core_foundation::{
     kCFRunLoopCommonModes,
 };
 use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIView, UIWindow};
+use text_input_client::TextInputClient;
+use windo_core::Handler;
 use winit_common::core_foundation::EventLoopProxy;
 use winit_common::event_handler::EventHandler;
-use winit_core::application::ApplicationHandler;
 use winit_core::event::{StartCause, SurfaceSizeWriter, WindowEvent};
 use winit_core::event_loop::ControlFlow;
 use winit_core::window::WindowId;
 
 use crate::event_loop::ActiveEventLoop;
+use crate::text_input::TextInputChange;
 use crate::view::WinitView;
 use crate::window::WinitUIWindow;
 
@@ -37,13 +39,79 @@ macro_rules! bug {
 ///
 /// This is stored separately from AppState, since AppState needs to be accessible while the handler
 /// is executing.
-fn get_handler(mtm: MainThreadMarker) -> &'static EventHandler {
+fn get_handler(mtm: MainThreadMarker) -> &'static EventHandler<dyn Handler> {
     // SAFETY: Creating `StaticMainThreadBound` in a `const` context, where there is no concept
     // of the main thread.
-    static GLOBAL: MainThreadBound<OnceCell<EventHandler>> =
+    static GLOBAL: MainThreadBound<OnceCell<EventHandler<dyn Handler>>> =
         MainThreadBound::new(OnceCell::new(), unsafe { MainThreadMarker::new_unchecked() });
 
     GLOBAL.get(mtm).get_or_init(EventHandler::new)
+}
+
+/// Call the application's handler, and then act on what it asked of its windows' text input.
+fn handle(mtm: MainThreadMarker, callback: impl FnOnce(&mut dyn Handler)) {
+    let mut changes = Vec::new();
+    get_handler(mtm).handle(|app| {
+        callback(app);
+        for view in winit_views(&UIApplication::sharedApplication(mtm)) {
+            let change = TextInputChange::take(
+                view.text_input_requests(),
+                app.text_input(view.id()),
+                view.text_input_active(),
+            );
+            if let Some(change) = change {
+                changes.push((view, change));
+            }
+        }
+    });
+
+    // The views are told once the handler is free again, since the system's text input may
+    // call back into the document.
+    for (view, change) in changes {
+        view.text_input_changed(change);
+    }
+    if AppState::get(mtm).keyboard_changed.take() {
+        update_keyboard_state(mtm);
+    }
+}
+
+/// The on-screen keyboard is moving to `frame`, in the coordinates of the screen.
+pub(crate) fn keyboard_frame_changed(mtm: MainThreadMarker, frame: CGRect) {
+    AppState::get(mtm).keyboard_frame.set(Some(frame));
+    update_keyboard_state(mtm);
+}
+
+/// Tell the handler what the on-screen keyboard covers of each window, where that changed.
+pub(crate) fn update_keyboard_state(mtm: MainThreadMarker) {
+    let this = AppState::get(mtm);
+    if !this.has_launched() || this.has_terminated() {
+        return;
+    }
+    if !get_handler(mtm).ready() {
+        // The keyboard moved because of something the handler did. It is told afterwards.
+        this.keyboard_changed.set(true);
+        return;
+    }
+    let frame = this.keyboard_frame.get();
+    for view in winit_views(&UIApplication::sharedApplication(mtm)) {
+        if let Some(state) = view.keyboard_state_changed(frame) {
+            handle(mtm, |app| {
+                app.keyboard_visibility_changed(&ActiveEventLoop { mtm }, view.id(), state)
+            });
+        }
+    }
+}
+
+/// Run `callback` on the window's text input document.
+///
+/// Returns `None` if the window has no document, or if the handler is in use: the system asked
+/// for the document from within one of the application's callbacks.
+pub(crate) fn with_text_input<R>(
+    mtm: MainThreadMarker,
+    window_id: WindowId,
+    callback: impl FnOnce(&mut dyn TextInputClient) -> R,
+) -> Option<R> {
+    get_handler(mtm).try_handle(|app| app.text_input(window_id).map(callback)).flatten()
 }
 
 #[derive(Debug)]
@@ -84,6 +152,10 @@ pub(crate) struct AppState {
     event_loop_proxy: Arc<EventLoopProxy>,
     queued_events: Cell<Vec<EventWrapper>>,
     queued_gpu_redraws: Cell<HashSet<WindowId>>,
+    /// Where the on-screen keyboard is or is moving to, in the coordinates of the screen.
+    keyboard_frame: Cell<Option<CGRect>>,
+    /// The keyboard moved while the handler was in use.
+    keyboard_changed: Cell<bool>,
 }
 
 impl fmt::Debug for AppState {
@@ -106,7 +178,7 @@ static GLOBAL: MainThreadBound<OnceCell<AppState>> =
 impl AppState {
     pub(crate) fn setup_global(mtm: MainThreadMarker) -> bool {
         let event_loop_proxy = Arc::new(EventLoopProxy::new(mtm, move || {
-            get_handler(mtm).handle(|app| app.proxy_wake_up(&ActiveEventLoop { mtm }));
+            handle(mtm, |app| app.proxy_wake_up(&ActiveEventLoop { mtm }));
         }));
         GLOBAL
             .get(mtm)
@@ -117,6 +189,8 @@ impl AppState {
                 event_loop_proxy,
                 queued_events: Cell::new(Vec::new()),
                 queued_gpu_redraws: Cell::new(HashSet::new()),
+                keyboard_frame: Cell::new(None),
+                keyboard_changed: Cell::new(false),
             })
             .is_ok()
     }
@@ -256,10 +330,10 @@ pub(crate) fn queue_gl_or_metal_redraw(mtm: MainThreadMarker, window_id: WindowI
 
 pub(crate) fn launch<R>(
     mtm: MainThreadMarker,
-    app: Box<dyn ApplicationHandler>,
+    app: Box<dyn Handler>,
     run: impl FnOnce() -> R,
 ) -> R {
-    get_handler(mtm).set(app, run)
+    get_handler(mtm).set_static(app, run)
 }
 
 pub fn did_finish_launching(mtm: MainThreadMarker) {
@@ -268,8 +342,8 @@ pub fn did_finish_launching(mtm: MainThreadMarker) {
     this.waker.start();
     this.did_finish_launching_transition();
 
-    get_handler(mtm).handle(|app| app.new_events(&ActiveEventLoop { mtm }, StartCause::Init));
-    get_handler(mtm).handle(|app| app.can_create_surfaces(&ActiveEventLoop { mtm }));
+    handle(mtm, |app| app.new_events(&ActiveEventLoop { mtm }, StartCause::Init));
+    handle(mtm, |app| app.can_create_surfaces(&ActiveEventLoop { mtm }));
     handle_nonuser_events(mtm, []);
 }
 
@@ -281,7 +355,7 @@ pub fn handle_wakeup_transition(mtm: MainThreadMarker) {
         Some(cause) => cause,
     };
 
-    get_handler(mtm).handle(|app| app.new_events(&ActiveEventLoop { mtm }, cause));
+    handle(mtm, |app| app.new_events(&ActiveEventLoop { mtm }, cause));
     handle_nonuser_events(mtm, []);
 }
 
@@ -408,7 +482,7 @@ pub fn handle_main_events_cleared(mtm: MainThreadMarker) {
         .map(|window_id| EventWrapper::Window { window_id, event: WindowEvent::RedrawRequested });
 
     handle_nonuser_events(mtm, redraw_events);
-    get_handler(mtm).handle(|app| app.about_to_wait(&ActiveEventLoop { mtm }));
+    handle(mtm, |app| app.about_to_wait(&ActiveEventLoop { mtm }));
     handle_nonuser_events(mtm, []);
 }
 
@@ -417,17 +491,17 @@ pub fn handle_events_cleared(mtm: MainThreadMarker) {
 }
 
 pub(crate) fn handle_resumed(mtm: MainThreadMarker) {
-    get_handler(mtm).handle(|app| app.resumed(&ActiveEventLoop { mtm }));
+    handle(mtm, |app| app.resumed(&ActiveEventLoop { mtm }));
     handle_nonuser_events(mtm, []);
 }
 
 pub(crate) fn handle_suspended(mtm: MainThreadMarker) {
-    get_handler(mtm).handle(|app| app.suspended(&ActiveEventLoop { mtm }));
+    handle(mtm, |app| app.suspended(&ActiveEventLoop { mtm }));
     handle_nonuser_events(mtm, []);
 }
 
 pub(crate) fn handle_memory_warning(mtm: MainThreadMarker) {
-    get_handler(mtm).handle(|app| app.memory_warning(&ActiveEventLoop { mtm }));
+    handle(mtm, |app| app.memory_warning(&ActiveEventLoop { mtm }));
     handle_nonuser_events(mtm, []);
 }
 
@@ -449,8 +523,9 @@ pub(crate) fn terminated(application: &UIApplication) {
 
 fn handle_wrapped_event(mtm: MainThreadMarker, event: EventWrapper) {
     match event {
-        EventWrapper::Window { window_id, event } => get_handler(mtm)
-            .handle(|app| app.window_event(&ActiveEventLoop { mtm }, window_id, event)),
+        EventWrapper::Window { window_id, event } => {
+            handle(mtm, |app| app.window_event(&ActiveEventLoop { mtm }, window_id, event))
+        },
         EventWrapper::ScaleFactorChanged(event) => handle_hidpi_proxy(mtm, event),
     }
 }
@@ -458,7 +533,7 @@ fn handle_wrapped_event(mtm: MainThreadMarker, event: EventWrapper) {
 fn handle_hidpi_proxy(mtm: MainThreadMarker, event: ScaleFactorChanged) {
     let ScaleFactorChanged { suggested_size, scale_factor, view } = event;
     let new_surface_size = Arc::new(Mutex::new(suggested_size));
-    get_handler(mtm).handle(|app| {
+    handle(mtm, |app| {
         app.window_event(&ActiveEventLoop { mtm }, view.id(), WindowEvent::ScaleFactorChanged {
             scale_factor,
             surface_size_writer: SurfaceSizeWriter::new(Arc::downgrade(&new_surface_size)),

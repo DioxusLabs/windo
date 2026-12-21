@@ -104,6 +104,7 @@
 mod app_state;
 mod event_loop;
 mod monitor;
+mod text_input;
 mod view;
 mod view_controller;
 mod window;
@@ -118,6 +119,14 @@ use winit_core::window::{PlatformWindowAttributes, Window};
 pub use self::event_loop::{EventLoop, PlatformSpecificEventLoopAttributes};
 use self::monitor::MonitorHandle as UIKitMonitorHandle;
 use self::window::Window as UIKitWindow;
+
+/// The window as a `windo_core::Window`, if this backend created it.
+///
+/// `windo::create_window` uses this; applications get their windows from there.
+pub fn windo_window(window: &dyn Window) -> Option<&dyn windo_core::Window> {
+    let window: &dyn windo_core::Window = window.cast_ref::<UIKitWindow>()?;
+    Some(window)
+}
 
 /// Additional methods on [`Window`] that are specific to iOS.
 pub trait WindowExtIOS {
