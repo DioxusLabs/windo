@@ -2,11 +2,15 @@
 //!
 //! The input method reads and edits the document that `Handler::text_input()` returns, with
 //! offsets in UTF-16 code units that are converted through the client. What the application
-//! reports from `TextInputClient::take_update()` is turned into
+//! reports through `windo_core::Window::send_ime_update()` is turned into
 //! `InputMethodManager.updateSelection()` and `restartInput()` calls.
+//!
+//! The window only queues those reports. [`TextInput::take_updates`] and
+//! [`TextInput::drop_updates`] are the two places that read the queue.
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 use android_view::jni::JNIEnv;
 use android_view::jni::sys::jint;
@@ -26,6 +30,8 @@ use text_input_client::{
     AutoCapitalize, EnterKeyType, Purpose, Selection, TextAction, TextInputClient,
     TextInputClientExt, TextInputTraits, TextInputUpdate,
 };
+
+use crate::window::Shared;
 
 // `EditorInfo.IME_ACTION_*`
 const IME_MASK_ACTION: u32 = 0xff;
@@ -135,15 +141,17 @@ impl Change {
 }
 
 /// The backend's record of what the input method knows about the document.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TextInput {
+    /// The window's state, which holds the queue of the application's reports.
+    shared: Arc<Shared>,
     /// What the input method was last told; `None` while there is no document.
     reported: Option<Reported>,
     /// The depth of the input method's `beginBatchEdit` calls.
     batch_depth: u32,
     /// Input connections that were created and not closed yet.
     connections: u32,
-    /// Updates from the application that were taken ahead of an edit by the input method.
+    /// Reports from the application that were taken ahead of an edit by the input method.
     pending: Pending,
     /// Whether the soft keyboard was on screen when the view lost input focus. A document that
     /// went away with the focus and comes back with it gets the keyboard it had, so one that
@@ -158,20 +166,43 @@ struct Pending {
 }
 
 impl Pending {
-    fn take_from(&mut self, client: &mut dyn TextInputClient) {
-        while let Some(update) = client.take_update() {
-            match update {
-                TextInputUpdate::Reset | TextInputUpdate::TraitsChanged => self.restart = true,
-                TextInputUpdate::TextChanged { .. } => self.text_changed = true,
-                // The selection is compared with what was reported, and the geometry is not
-                // reported at all (`requestCursorUpdates` is declined).
-                _ => {},
-            }
+    fn add(&mut self, update: TextInputUpdate) {
+        match update {
+            TextInputUpdate::Reset | TextInputUpdate::TraitsChanged => self.restart = true,
+            TextInputUpdate::TextChanged { .. } => self.text_changed = true,
+            // The selection is compared with what was reported, and the geometry is not
+            // reported at all (`requestCursorUpdates` is declined).
+            _ => {},
         }
     }
 }
 
 impl TextInput {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            reported: None,
+            batch_depth: 0,
+            connections: 0,
+            pending: Pending::default(),
+            visible_at_focus_loss: None,
+        }
+    }
+
+    /// Takes what the application reported through `Window::send_ime_update`.
+    fn take_updates(&mut self) {
+        let mut state = self.shared.state.lock().unwrap();
+        while let Some(update) = state.requests.text_input_updates.pop() {
+            self.pending.add(update);
+        }
+    }
+
+    /// Drops the reports of what the input method changed itself, which it knows about.
+    fn drop_updates(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        while state.requests.text_input_updates.pop().is_some() {}
+    }
+
     pub(crate) fn focus_lost(&mut self, keyboard_visible: bool) {
         if self.reported.is_some() {
             self.visible_at_focus_loss = Some(keyboard_visible);
@@ -193,7 +224,15 @@ impl TextInput {
         client: Option<&mut dyn TextInputClient>,
         focused: bool,
     ) -> Change {
+        let change = self.compare(client, focused);
+        // While there is a document, `Window::request_ime_update` is ignored.
+        self.shared.state.lock().unwrap().text_input_active = self.reported.is_some();
+        change
+    }
+
+    fn compare(&mut self, client: Option<&mut dyn TextInputClient>, focused: bool) -> Change {
         let Some(client) = client else {
+            self.drop_updates();
             self.pending = Pending::default();
             self.batch_depth = 0;
             if focused {
@@ -208,7 +247,7 @@ impl TextInput {
             return Change { restart: true, soft_input: Some(false), selection: None };
         };
 
-        self.pending.take_from(client);
+        self.take_updates();
         let Pending { restart, text_changed } = std::mem::take(&mut self.pending);
         let current = Reported::of(client);
 
@@ -242,9 +281,9 @@ impl TextInput {
         client: &mut dyn TextInputClient,
         edit: impl FnOnce(&mut dyn TextInputClient) -> R,
     ) -> R {
-        self.pending.take_from(client);
+        self.take_updates();
         let result = edit(client);
-        while client.take_update().is_some() {}
+        self.drop_updates();
         result
     }
 

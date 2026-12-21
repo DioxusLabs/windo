@@ -28,14 +28,16 @@ cargo ndk -t x86_64 -o winit-android-view/demo/java/src/main/jniLibs build -p wi
 `EventLoop::run_handler` (and `windo::run_app`) take a `windo::Handler`. While its `text_input()`
 returns a document for the window, the soft keyboard is shown and the input method reads and
 edits that document through an `InputConnection`: composing text, corrections and suggestions,
-deleting around the caret and moving it. Changes the application reports with
-`TextInputClient::take_update()` reach the input method as `updateSelection` and `restartInput`.
+deleting around the caret and moving it. The window that `windo::create_window` returns is a
+`windo::Window`: changes the application reports with its `send_ime_update()` reach the input
+method as `updateSelection` and `restartInput`. For as long as there is a document,
+`Window::request_ime_update()` is ignored.
 
 The soft keyboard is shown when the document appears and hidden when it goes. In between it is
-the application's: `Handler::take_keyboard_request()` hides it while the document keeps focus
-(hardware keys and the input connection keep working) and shows it again, for example when the
-user taps the field after dismissing the keyboard with the back button. The backend does not
-show it again by itself. `Handler::keyboard_visibility_changed()` reports when the keyboard
+the application's: the window's `hide_keyboard()` hides it while the document keeps focus
+(hardware keys and the input connection keep working) and `show_keyboard()` shows it again, for
+example when the user taps the field after dismissing the keyboard with the back button. The
+backend does not show it again by itself. `Handler::keyboard_visibility_changed()` reports when the keyboard
 appears, goes away or changes size, with the part of the view that it covers, in physical
 pixels. Android only reports this for a window with `android:windowSoftInputMode="adjustResize"`;
 for the covered part to be reported, not resized away, the activity also has to call

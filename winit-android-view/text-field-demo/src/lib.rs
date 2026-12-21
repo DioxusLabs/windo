@@ -15,21 +15,21 @@ use parley::{
     StyleProperty,
 };
 use text_input_client::{
-    KeyboardRequest, KeyboardState, Point, Selection, TextInputClient, TextInputTraits,
-    TextInputUpdate, WindowSpace,
+    KeyboardState, Point, Selection, TextInputClient, TextInputTraits, TextInputUpdate, UpdateSink,
+    WindowSpace,
 };
 use text_input_parley::PlainEditorClient;
 use vello_cpu::kurbo::{Affine, Rect};
 use vello_cpu::peniko::Color;
 use vello_cpu::{Glyph, Pixmap, RenderContext, Resources};
-use windo::Handler;
 use windo::text_input::apply_key_event;
+use windo::{Handler, Window};
 use winit_android_view::EventLoop;
 use winit_core::application::ApplicationHandler;
 use winit_core::event::{ButtonSource, ElementState, MouseButton, WindowEvent};
 use winit_core::event_loop::ActiveEventLoop;
 use winit_core::keyboard::ModifiersState;
-use winit_core::window::{Window, WindowAttributes, WindowId};
+use winit_core::window::{WindowAttributes, WindowId};
 
 /// Space around the text field, in logical pixels.
 const PADDING: f64 = 16.0;
@@ -74,8 +74,6 @@ struct App {
     focused: bool,
     /// The state of the editor that was last drawn.
     drawn: Option<Generation>,
-    /// What to ask of the on-screen keyboard after this callback.
-    keyboard_request: Option<KeyboardRequest>,
     /// The top of the part of the surface that the on-screen keyboard covers.
     keyboard_top: Option<f64>,
     /// How far the text is scrolled up, in physical pixels.
@@ -103,7 +101,6 @@ impl App {
             drag_anchor: None,
             focused: false,
             drawn: None,
-            keyboard_request: None,
             keyboard_top: None,
             scroll: 0.0,
         }
@@ -272,7 +269,14 @@ impl ApplicationHandler for App {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         let attributes = WindowAttributes::default();
         let window: Arc<dyn Window> =
-            Arc::from(event_loop.create_window(attributes).expect("creating a window"));
+            Arc::from(windo::create_window(event_loop, attributes).expect("creating a window"));
+        // From here on the field tells the window, and so the input method, what changes in it.
+        let sink = UpdateSink::new({
+            let window = window.clone();
+            move |update| window.send_ime_update(update)
+        });
+        self.field.inner_mut().set_update_sink(sink.clone());
+        self.field.set_update_sink(sink);
         let context = softbuffer::Context::new(window.clone()).expect("a softbuffer context");
         let surface = softbuffer::Surface::new(&context, window.clone()).expect("a surface");
         self.graphics = Some(Graphics {
@@ -305,7 +309,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(focused) => self.focused = focused,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
-                // The client records what the key changed; nothing to report here.
+                // The client reports what the key changed; nothing to do here.
                 apply_key_event(&mut self.field, &event, self.modifiers);
             },
             WindowEvent::PointerButton {
@@ -325,12 +329,16 @@ impl ApplicationHandler for App {
                         } else {
                             // The field keeps focus, and keys of a hardware keyboard still
                             // edit it.
-                            self.keyboard_request = Some(KeyboardRequest::Hide);
+                            if let Some(graphics) = &self.graphics {
+                                graphics.window.hide_keyboard();
+                            }
                         }
                         return;
                     }
                     // A tap on the field brings back a keyboard that was dismissed.
-                    self.keyboard_request = Some(KeyboardRequest::Show);
+                    if let Some(graphics) = &self.graphics {
+                        graphics.window.show_keyboard();
+                    }
                     let Some(offset) = self.field.hit_test(Point::new(position.x, position.y))
                     else {
                         return;
@@ -386,10 +394,6 @@ impl Handler for App {
         self.focused.then_some(&mut self.field as &mut dyn TextInputClient)
     }
 
-    fn take_keyboard_request(&mut self, _: WindowId) -> Option<KeyboardRequest> {
-        self.keyboard_request.take()
-    }
-
     fn keyboard_visibility_changed(
         &mut self,
         _: &dyn ActiveEventLoop,
@@ -401,7 +405,7 @@ impl Handler for App {
         self.scroll_to_caret();
     }
 
-    // How `windo` reaches the window to update the input method.
+    // How `windo` reaches the window on backends without text input of their own.
     fn window(&self, _: WindowId) -> Option<&dyn Window> {
         self.graphics.as_ref().map(|graphics| &*graphics.window)
     }

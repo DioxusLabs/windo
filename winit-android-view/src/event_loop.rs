@@ -14,7 +14,7 @@ use android_view::{
     SurfaceHolder, View, ViewPeer, WindowInsets, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
-use text_input_client::{KeyboardRequest, KeyboardState, TextInputClient};
+use text_input_client::{KeyboardState, TextInputClient};
 use windo_core::{Handler, Plain};
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor, CustomCursorSource};
@@ -32,7 +32,7 @@ use winit_core::window::{self, Theme, Window as CoreWindow, WindowAttributes};
 
 use crate::keycodes::{self, KeyMapChar};
 use crate::text_input::{self, Change, Connection, TextInput};
-use crate::window::{GLOBAL_WINDOW, Requests, Shared, Window};
+use crate::window::{GLOBAL_WINDOW, Shared, Window};
 
 /// `View.VISIBLE`
 const VISIBLE: jint = 0;
@@ -409,6 +409,7 @@ struct Peer {
 
 impl Peer {
     fn new(active: ActiveEventLoop, app: AppSlot) -> Self {
+        let text_input_shared = active.shared.clone();
         Self {
             active,
             app,
@@ -425,7 +426,7 @@ impl Peer {
             primary_pointer: None,
             combining_accent: None,
             ignore_volume_keys: true,
-            text_input: TextInput::default(),
+            text_input: TextInput::new(text_input_shared),
             show_soft_input_on_wake_up: false,
             keyboard: KeyboardState::default(),
             keyboard_reported: KeyboardState::default(),
@@ -491,6 +492,7 @@ impl Peer {
 
         if self.active.exiting() {
             self.text_input.poll(None, true).apply(ctx);
+            self.active.shared.state.lock().unwrap().requests.keyboard = None;
             if self.has_surface {
                 app.destroy_surfaces(&self.active);
             }
@@ -499,7 +501,7 @@ impl Peer {
         } else {
             let focused = self.view_focused && self.window_focused;
             let mut change = self.text_input.poll(app.text_input(GLOBAL_WINDOW), focused);
-            self.keyboard_requests(&mut *app, &mut change);
+            self.keyboard_requests(&mut change);
             if change.shows() {
                 // The request is ignored if the window is only just being focused, before the
                 // input method is serving the view, so it is repeated after this callback.
@@ -513,19 +515,19 @@ impl Peer {
         self.finish_iteration(ctx);
     }
 
-    /// Takes what the application asks of the on-screen keyboard. This is the only place that
+    /// Takes what the application asked of the on-screen keyboard through
+    /// `windo_core::Window::show_keyboard` and `hide_keyboard`. This is the only place that
     /// does.
     ///
-    /// The application is out of its slot here and the `InputMethodManager` calls are made once
-    /// the peer has been released, so the input method is free to call back into either.
-    fn keyboard_requests(&mut self, app: &mut dyn Handler, change: &mut Change) {
-        while let Some(request) = app.take_keyboard_request(GLOBAL_WINDOW) {
-            match request {
-                KeyboardRequest::Show if self.text_input.is_active() => change.show(),
-                // The document stays, and with it the input connection.
-                KeyboardRequest::Hide => change.hide(),
-                _ => {},
-            }
+    /// The `InputMethodManager` calls are made once the peer has been released, so the input
+    /// method is free to call back into the view and the application.
+    fn keyboard_requests(&mut self, change: &mut Change) {
+        let request = self.active.shared.state.lock().unwrap().requests.keyboard.take();
+        match request {
+            Some(true) if self.text_input.is_active() => change.show(),
+            // The document stays, and with it the input connection.
+            Some(false) => change.hide(),
+            _ => {},
         }
     }
 
@@ -535,9 +537,15 @@ impl Peer {
         let requests = {
             let mut state = self.active.shared.state.lock().unwrap();
             state.dispatching = false;
-            std::mem::take(&mut state.requests)
+            // What `windo_core::Window` was asked since this iteration looked is left for the
+            // next one.
+            let requests = &mut state.requests;
+            if requests.keyboard.is_some() || !requests.text_input_updates.is_empty() {
+                self.active.shared.view.wake_up();
+            }
+            (std::mem::take(&mut requests.redraw), requests.soft_input.take())
         };
-        let Requests { redraw, soft_input } = requests;
+        let (redraw, soft_input) = requests;
         self.pending_redraw |= redraw;
         match soft_input {
             // These call back into the view synchronously (`onCreateInputConnection`), so they

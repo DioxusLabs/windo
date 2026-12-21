@@ -68,6 +68,14 @@ use winit_core::window::Window as CoreWindow;
 pub use crate::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy, register_app};
 pub use crate::window::Window;
 
+/// The window as a `windo_core::Window`, if this backend created it.
+///
+/// `windo::create_window` uses this; applications get their windows from there.
+pub fn windo_window(window: &dyn winit_core::window::Window) -> Option<&dyn windo_core::Window> {
+    let window: &dyn windo_core::Window = window.cast_ref::<Window>()?;
+    Some(window)
+}
+
 /// Additional methods on winit's `Window` that are specific to this backend.
 pub trait WindowExtAndroidView {}
 

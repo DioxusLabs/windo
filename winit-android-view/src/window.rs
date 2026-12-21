@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use android_view::ViewHandle;
 use android_view::ndk::native_window::NativeWindow;
 use dpi::{PhysicalInsets, PhysicalPosition, PhysicalSize, Position, Size};
+use text_input_client::{TextInputUpdate, UpdateQueue};
 use winit_core::cursor::Cursor;
 use winit_core::error::{NotSupportedError, RequestError};
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
@@ -32,6 +33,8 @@ pub(crate) struct State {
     pub(crate) scale_factor: f64,
     pub(crate) has_focus: bool,
     pub(crate) ime_capabilities: Option<ImeCapabilities>,
+    /// The application has a text input document, which the input method works on.
+    pub(crate) text_input_active: bool,
     pub(crate) requests: Requests,
     /// Whether the peer is currently inside a view callback. If so, it drains `requests` when the
     /// callback finishes, and no explicit wake-up is needed.
@@ -50,6 +53,11 @@ pub(crate) struct Requests {
     pub(crate) redraw: bool,
     /// `Some(true)`: show the soft keyboard. `Some(false)`: hide it.
     pub(crate) soft_input: Option<bool>,
+    /// The last of `windo_core::Window::show_keyboard` (`true`) and `hide_keyboard` (`false`).
+    pub(crate) keyboard: Option<bool>,
+    /// What `windo_core::Window::send_ime_update` was told and the input method has not heard
+    /// of yet.
+    pub(crate) text_input_updates: UpdateQueue,
 }
 
 impl Shared {
@@ -62,6 +70,7 @@ impl Shared {
                 scale_factor,
                 has_focus: false,
                 ime_capabilities: None,
+                text_input_active: false,
                 requests: Requests::default(),
                 dispatching: false,
             }),
@@ -91,6 +100,23 @@ impl Shared {
 #[derive(Debug)]
 pub struct Window {
     pub(crate) shared: Arc<Shared>,
+}
+
+/// Text input goes to the document that `windo_core::Handler::text_input` returns. These only
+/// queue what they are asked, like every other request of the window; the peer acts on it
+/// after the handler callback that is running.
+impl windo_core::Window for Window {
+    fn show_keyboard(&self) {
+        self.shared.request(|requests| requests.keyboard = Some(true));
+    }
+
+    fn hide_keyboard(&self) {
+        self.shared.request(|requests| requests.keyboard = Some(false));
+    }
+
+    fn send_ime_update(&self, update: TextInputUpdate) {
+        self.shared.request(|requests| requests.text_input_updates.push(update));
+    }
 }
 
 impl rwh_06::HasDisplayHandle for Window {
@@ -242,6 +268,10 @@ impl CoreWindow for Window {
     // events. Text input through the input method is `Handler::text_input()`.
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
         let mut state = self.shared.state.lock().unwrap();
+        // The input method's state is that of the application's text input document.
+        if state.text_input_active {
+            return Ok(());
+        }
         let soft_input = match request {
             ImeRequest::Enable(enable) => {
                 let (capabilities, _) = enable.into_raw();
