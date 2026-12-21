@@ -48,17 +48,19 @@ fn get_handler(mtm: MainThreadMarker) -> &'static EventHandler<dyn Handler> {
     GLOBAL.get(mtm).get_or_init(EventHandler::new)
 }
 
-/// Call the application's handler, and then find out what it did to its text input documents.
+/// Call the application's handler, and then act on what it asked of its windows' text input.
 fn handle(mtm: MainThreadMarker, callback: impl FnOnce(&mut dyn Handler)) {
     let mut changes = Vec::new();
     get_handler(mtm).handle(|app| {
         callback(app);
         for view in winit_views(&UIApplication::sharedApplication(mtm)) {
-            let was_active = view.text_input_active();
-            match app.text_input(view.id()) {
-                Some(client) => changes.push((view, TextInputChange::poll(client, was_active))),
-                None if was_active => changes.push((view, TextInputChange::default())),
-                None => {},
+            let change = TextInputChange::take(
+                view.text_input_requests(),
+                app.text_input(view.id()),
+                view.text_input_active(),
+            );
+            if let Some(change) = change {
+                changes.push((view, change));
             }
         }
     });
@@ -67,6 +69,36 @@ fn handle(mtm: MainThreadMarker, callback: impl FnOnce(&mut dyn Handler)) {
     // call back into the document.
     for (view, change) in changes {
         view.text_input_changed(change);
+    }
+    if AppState::get(mtm).keyboard_changed.take() {
+        update_keyboard_state(mtm);
+    }
+}
+
+/// The on-screen keyboard is moving to `frame`, in the coordinates of the screen.
+pub(crate) fn keyboard_frame_changed(mtm: MainThreadMarker, frame: CGRect) {
+    AppState::get(mtm).keyboard_frame.set(Some(frame));
+    update_keyboard_state(mtm);
+}
+
+/// Tell the handler what the on-screen keyboard covers of each window, where that changed.
+pub(crate) fn update_keyboard_state(mtm: MainThreadMarker) {
+    let this = AppState::get(mtm);
+    if !this.has_launched() || this.has_terminated() {
+        return;
+    }
+    if !get_handler(mtm).ready() {
+        // The keyboard moved because of something the handler did. It is told afterwards.
+        this.keyboard_changed.set(true);
+        return;
+    }
+    let frame = this.keyboard_frame.get();
+    for view in winit_views(&UIApplication::sharedApplication(mtm)) {
+        if let Some(state) = view.keyboard_state_changed(frame) {
+            handle(mtm, |app| {
+                app.keyboard_visibility_changed(&ActiveEventLoop { mtm }, view.id(), state)
+            });
+        }
     }
 }
 
@@ -120,6 +152,10 @@ pub(crate) struct AppState {
     event_loop_proxy: Arc<EventLoopProxy>,
     queued_events: Cell<Vec<EventWrapper>>,
     queued_gpu_redraws: Cell<HashSet<WindowId>>,
+    /// Where the on-screen keyboard is or is moving to, in the coordinates of the screen.
+    keyboard_frame: Cell<Option<CGRect>>,
+    /// The keyboard moved while the handler was in use.
+    keyboard_changed: Cell<bool>,
 }
 
 impl fmt::Debug for AppState {
@@ -153,6 +189,8 @@ impl AppState {
                 event_loop_proxy,
                 queued_events: Cell::new(Vec::new()),
                 queued_gpu_redraws: Cell::new(HashSet::new()),
+                keyboard_frame: Cell::new(None),
+                keyboard_changed: Cell::new(false),
             })
             .is_ok()
     }

@@ -12,6 +12,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
+use std::sync::Mutex;
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
@@ -31,12 +32,39 @@ use objc2_ui_kit::{
 };
 use text_input_client::{
     AutoCapitalize, EnterKeyType, Movement, Point, Purpose, Rect, Selection, TextAction,
-    TextInputClient, TextInputTraits, TextInputUpdate,
+    TextInputClient, TextInputTraits, TextInputUpdate, UpdateQueue,
 };
 use tracing::{trace_span, warn};
 
 use super::app_state;
 use super::view::WinitView;
+
+/// What a window was asked through `windo_core::Window` and its view has not acted on yet.
+///
+/// The window records here, from any thread; the view takes it after the handler callback that
+/// is running, since the system's text input may call back into the document.
+#[derive(Debug, Default)]
+pub(crate) struct TextInputRequests {
+    updates: UpdateQueue,
+    /// The last of `show_keyboard` (`true`) and `hide_keyboard` (`false`).
+    keyboard: Option<bool>,
+}
+
+impl TextInputRequests {
+    pub(crate) fn send_update(requests: &Mutex<Self>, update: TextInputUpdate) {
+        requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).updates.push(update);
+    }
+
+    pub(crate) fn set_keyboard(requests: &Mutex<Self>, show: bool) {
+        requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keyboard = Some(show);
+    }
+
+    /// Forget the updates: they report what the system itself did to the document.
+    fn discard_updates(requests: &Mutex<Self>) {
+        let mut requests = requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while requests.updates.pop().is_some() {}
+    }
+}
 
 /// What happened to a window's text input document during a handler callback.
 #[derive(Clone, Debug, Default)]
@@ -49,16 +77,30 @@ pub(crate) struct TextInputChange {
     pub text: bool,
     /// The application changed the selection or the layout.
     pub selection: bool,
-    /// The document reported [`TextInputUpdate::Reset`].
+    /// The application reported [`TextInputUpdate::Reset`].
     pub reset: bool,
+    /// The application asked for the keyboard to be shown (`true`) or hidden (`false`).
+    pub keyboard: Option<bool>,
 }
 
 impl TextInputChange {
-    /// Take what the application did to `client` since the last time.
-    pub(crate) fn poll(client: &mut dyn TextInputClient, was_active: bool) -> Self {
-        let mut change = Self { active: true, ..Self::default() };
+    /// Take what the application asked of a window, whose document is `client`, since the last
+    /// time. `None` if there is nothing for the view to do.
+    pub(crate) fn take(
+        requests: &Mutex<TextInputRequests>,
+        client: Option<&mut dyn TextInputClient>,
+        was_active: bool,
+    ) -> Option<Self> {
+        let requests =
+            std::mem::take(&mut *requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        // Without a document there is nothing to update and no keyboard to show.
+        let Some(client) = client else {
+            return was_active.then(Self::default);
+        };
+        let mut change = Self { active: true, keyboard: requests.keyboard, ..Self::default() };
         let mut traits_changed = !was_active;
-        while let Some(update) = client.take_update() {
+        let mut updates = requests.updates;
+        while let Some(update) = updates.pop() {
             match update {
                 TextInputUpdate::TextChanged { .. } => change.text = true,
                 TextInputUpdate::SelectionChanged | TextInputUpdate::LayoutChanged => {
@@ -70,7 +112,7 @@ impl TextInputChange {
             }
         }
         change.traits = traits_changed.then(|| client.traits());
-        change
+        Some(change)
     }
 }
 
@@ -215,6 +257,12 @@ pub(crate) struct WinitTextInputState {
     traits: RefCell<TextInputTraits>,
     /// Where the floating cursor (the space bar "trackpad") started, and where the caret was.
     floating_cursor: Cell<Option<(CGPoint, CGPoint)>>,
+    /// The handler has a document, so this is to stay first responder.
+    active: Cell<bool>,
+    /// The on-screen keyboard is hidden while this is first responder.
+    keyboard_hidden: Cell<bool>,
+    /// What takes the place of the keyboard while it is hidden.
+    empty_input_view: OnceCell<Retained<UIView>>,
 }
 
 define_class!(
@@ -233,6 +281,33 @@ define_class!(
         #[unsafe(method(canBecomeFirstResponder))]
         fn can_become_first_responder(&self) -> bool {
             true
+        }
+
+        /// The system resigns the first responder to dismiss the keyboard (the dismiss key of
+        /// an iPad's keyboard). While there is a document only the keyboard goes away, so that
+        /// a hardware keyboard keeps editing it.
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            let _entered = trace_span!("resignFirstResponder").entered();
+            if self.ivars().active.get() {
+                self.hide_keyboard();
+                false
+            } else {
+                unsafe { msg_send![super(self), resignFirstResponder] }
+            }
+        }
+
+        /// An empty view instead of the keyboard is how UIKit lets a first responder go
+        /// without one.
+        #[unsafe(method_id(inputView))]
+        fn input_view(&self) -> Option<Retained<UIView>> {
+            self.ivars().keyboard_hidden.get().then(|| {
+                let view = self.ivars().empty_input_view.get_or_init(|| {
+                    let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
+                    UIView::initWithFrame(self.mtm().alloc(), frame)
+                });
+                view.clone()
+            })
         }
     }
 
@@ -777,6 +852,9 @@ impl WinitTextInput {
             tokenizer: OnceCell::new(),
             traits: RefCell::new(TextInputTraits::default()),
             floating_cursor: Cell::new(None),
+            active: Cell::new(false),
+            keyboard_hidden: Cell::new(false),
+            empty_input_view: OnceCell::new(),
         });
         let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
         unsafe { msg_send![super(this), initWithFrame: frame] }
@@ -800,13 +878,48 @@ impl WinitTextInput {
         let result = self.read(|doc| {
             let result = callback(doc);
             // The system knows what it did.
-            while doc.take_update().is_some() {}
+            if let Some(view) = self.view() {
+                TextInputRequests::discard_updates(view.text_input_requests());
+            }
             result
         });
         if result.is_none() {
             warn!("the text input document is not available, dropping an edit");
         }
         result
+    }
+
+    /// The handler has a document: take the system's text input, with the keyboard shown
+    /// unless `show_keyboard` is `false`. Returns whether that worked.
+    pub(crate) fn activate(&self, show_keyboard: bool) -> bool {
+        self.ivars().keyboard_hidden.set(!show_keyboard);
+        let active = self.becomeFirstResponder();
+        self.ivars().active.set(active);
+        active
+    }
+
+    /// The handler's document went away: give up the system's text input.
+    pub(crate) fn deactivate(&self) {
+        self.ivars().active.set(false);
+        let _ = self.resignFirstResponder();
+    }
+
+    /// Show the on-screen keyboard, also after the system took it away.
+    pub(crate) fn show_keyboard(&self) {
+        let was_hidden = self.ivars().keyboard_hidden.replace(false);
+        if !self.isFirstResponder() {
+            let _ = self.becomeFirstResponder();
+        } else if was_hidden {
+            self.reloadInputViews();
+        }
+    }
+
+    /// Hide the on-screen keyboard and stay first responder, so that the document remains the
+    /// target of a hardware keyboard.
+    pub(crate) fn hide_keyboard(&self) {
+        if !self.ivars().keyboard_hidden.replace(true) && self.isFirstResponder() {
+            self.reloadInputViews();
+        }
     }
 
     /// Use the document's traits from now on.

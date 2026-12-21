@@ -1,5 +1,6 @@
 #![allow(clippy::unnecessary_cast)]
 use std::cell::{Cell, OnceCell, RefCell};
+use std::sync::{Arc, Mutex};
 
 use dpi::PhysicalPosition;
 use objc2::rc::Retained;
@@ -8,11 +9,12 @@ use objc2::{DefinedClass, MainThreadMarker, Message, available, define_class, ms
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect};
 use objc2_foundation::{NSObject, NSSet, NSString};
 use objc2_ui_kit::{
-    UIEvent, UIForceTouchCapability, UIGestureRecognizer, UIGestureRecognizerDelegate,
-    UIGestureRecognizerState, UIKeyInput, UIPanGestureRecognizer, UIPinchGestureRecognizer,
-    UIResponder, UIRotationGestureRecognizer, UITapGestureRecognizer, UITextInputTraits, UITouch,
-    UITouchPhase, UITouchType, UITraitEnvironment, UIView,
+    UICoordinateSpace, UIEvent, UIForceTouchCapability, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIKeyInput, UIPanGestureRecognizer,
+    UIPinchGestureRecognizer, UIResponder, UIRotationGestureRecognizer, UITapGestureRecognizer,
+    UITextInputTraits, UITouch, UITouchPhase, UITouchType, UITraitEnvironment, UIView,
 };
+use text_input_client::{KeyboardState, Rect};
 use tracing::{debug, debug_span, trace_span};
 use winit_core::event::{
     ButtonSource, ElementState, FingerId, Force, KeyEvent, PointerKind, PointerSource,
@@ -22,7 +24,7 @@ use winit_core::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, P
 use winit_core::window::WindowId;
 
 use super::app_state::{self, EventWrapper};
-use super::text_input::{TextInputChange, WinitTextInput};
+use super::text_input::{TextInputChange, TextInputRequests, WinitTextInput};
 
 #[derive(Debug)]
 pub struct WinitViewState {
@@ -43,6 +45,10 @@ pub struct WinitViewState {
     text_input: OnceCell<Retained<WinitTextInput>>,
     /// The handler has a text input document for this window.
     text_input_active: Cell<bool>,
+    /// What the window was asked through `windo_core::Window`, shared with it.
+    text_input_requests: Arc<Mutex<TextInputRequests>>,
+    /// The state of the on-screen keyboard that the handler was last told.
+    keyboard_state: Cell<KeyboardState>,
 }
 
 define_class!(
@@ -83,6 +89,8 @@ define_class!(
                 window_id: self.id(),
                 event: WindowEvent::SurfaceResized(size),
             });
+            // The keyboard covers another part of a view that moved or was rotated.
+            app_state::update_keyboard_state(mtm);
         }
 
         #[unsafe(method(setContentScaleFactor:))]
@@ -375,6 +383,8 @@ impl WinitView {
 
             text_input: OnceCell::new(),
             text_input_active: Cell::new(false),
+            text_input_requests: Arc::default(),
+            keyboard_state: Cell::new(KeyboardState::default()),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
 
@@ -400,15 +410,20 @@ impl WinitView {
         self.ivars().text_input_active.get()
     }
 
+    /// What the window is asked through `windo_core::Window`.
+    pub(crate) fn text_input_requests(&self) -> &Arc<Mutex<TextInputRequests>> {
+        &self.ivars().text_input_requests
+    }
+
     /// The handler's text input document for this window appeared, went away or was changed
-    /// by the application.
+    /// by the application, or the application asked for the keyboard.
     pub(crate) fn text_input_changed(&self, change: TextInputChange) {
         let ivars = self.ivars();
         let was_active = ivars.text_input_active.get();
         if !change.active {
             ivars.text_input_active.set(false);
             if let Some(text_input) = ivars.text_input.get().filter(|_| was_active) {
-                text_input.resignFirstResponder();
+                text_input.deactivate();
             }
             return;
         }
@@ -421,14 +436,42 @@ impl WinitView {
         if let Some(traits) = &change.traits {
             text_input.set_traits(traits.clone());
         }
-        // A reset is also the application saying that the document has focus (again), which
-        // is the only way to get the keyboard back after the system dismissed it.
-        if !was_active || (change.reset && !text_input.isFirstResponder()) {
+        if !was_active {
             // This fails while the view is not in a window, in which case it is tried again.
-            ivars.text_input_active.set(text_input.becomeFirstResponder());
-        } else {
-            text_input.notify(&change);
+            ivars.text_input_active.set(text_input.activate(change.keyboard != Some(false)));
+            return;
         }
+        match change.keyboard {
+            Some(true) => text_input.show_keyboard(),
+            Some(false) => text_input.hide_keyboard(),
+            None => {},
+        }
+        text_input.notify(&change);
+    }
+
+    /// Work out what the on-screen keyboard, at `frame` on the screen, covers of this view.
+    /// Returns the state if it is not the one that was returned the last time.
+    pub(crate) fn keyboard_state_changed(&self, frame: Option<CGRect>) -> Option<KeyboardState> {
+        let covered = frame.and_then(|frame| {
+            let screen = self.window()?.screen().coordinateSpace();
+            let frame = self.convertRect_fromCoordinateSpace(frame, &screen);
+            let bounds = self.bounds();
+            let x0 = frame.origin.x.max(bounds.origin.x);
+            let y0 = frame.origin.y.max(bounds.origin.y);
+            let x1 = (frame.origin.x + frame.size.width).min(bounds.origin.x + bounds.size.width);
+            let y1 = (frame.origin.y + frame.size.height).min(bounds.origin.y + bounds.size.height);
+            let scale = self.contentScaleFactor() as f64;
+            (x1 > x0 && y1 > y0).then(|| {
+                Rect::new(
+                    x0 as f64 * scale,
+                    y0 as f64 * scale,
+                    x1 as f64 * scale,
+                    y1 as f64 * scale,
+                )
+            })
+        });
+        let state = KeyboardState::new(covered.is_some(), covered);
+        (self.ivars().keyboard_state.replace(state) != state).then_some(state)
     }
 
     pub(crate) fn recognize_pinch_gesture(&self, should_recognize: bool) {

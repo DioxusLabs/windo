@@ -76,6 +76,10 @@ struct App {
     focused: bool,
     /// The state of the editor that was last drawn.
     drawn: Option<Generation>,
+    /// The top of what the on-screen keyboard covers of the window.
+    keyboard_top: Option<f64>,
+    /// How far the field is scrolled up to keep the caret above the keyboard.
+    scroll: f64,
 }
 
 impl App {
@@ -99,6 +103,8 @@ impl App {
             drag_anchor: None,
             focused: false,
             drawn: None,
+            keyboard_top: None,
+            scroll: 0.0,
         }
     }
 
@@ -129,7 +135,7 @@ impl App {
         let editor = self.field.inner_mut().editor_mut();
         editor.set_scale(scale as f32);
         editor.set_width(Some((width as f64 - left - right).max(1.0) as f32));
-        self.field.set_origin(Point::new(left, top));
+        self.field.set_origin(Point::new(left, top - self.scroll));
 
         // The editor was changed directly, so the client has to be told.
         self.field.inner_mut().notify(TextInputUpdate::LayoutChanged);
@@ -316,6 +322,34 @@ impl ApplicationHandler for App {
 }
 
 impl App {
+    /// Scroll the field so that the caret is in the part of the window that neither the safe
+    /// area nor the on-screen keyboard covers.
+    fn scroll_caret_into_view(&mut self) {
+        let Some(graphics) = &self.graphics else {
+            return;
+        };
+        let padding = PADDING * graphics.window.scale_factor();
+        let top = graphics.window.safe_area().top as f64 + padding;
+        let height = graphics.window.surface_size().height as f64;
+        let bottom = self.keyboard_top.unwrap_or(height) - padding;
+        let focus = self.field.selection().focus;
+        let Some(caret) = self.field.rect_for_range(focus..focus) else {
+            return;
+        };
+        let scroll = if caret.y1 > bottom {
+            self.scroll + caret.y1 - bottom
+        } else if caret.y0 < top {
+            (self.scroll - (top - caret.y0)).max(0.0)
+        } else {
+            return;
+        };
+        let origin = self.field.origin();
+        // Moving the field reports `LayoutChanged`, as scrolling has to.
+        self.field.set_origin(Point::new(origin.x, origin.y + self.scroll - scroll));
+        self.scroll = scroll;
+        graphics.window.request_redraw();
+    }
+
     /// Redraw if the editor changed, whoever changed it: this, or the input method.
     fn redraw_if_changed(&mut self) {
         let generation = self.field.inner().editor().generation();
@@ -323,6 +357,7 @@ impl App {
             return;
         }
         self.drawn = Some(generation);
+        self.scroll_caret_into_view();
         if std::env::var_os("TEXT_FIELD_LOG").is_some() {
             let text = self.field.text(0..self.field.len());
             let (selection, composition) = (self.field.selection(), self.field.composition());
@@ -346,11 +381,11 @@ impl Handler for App {
         _: WindowId,
         keyboard: KeyboardState,
     ) {
-        // An application with a scrolling document would move the caret out of
-        // `keyboard.occluded` here.
         if std::env::var_os("TEXT_FIELD_LOG").is_some() {
             eprintln!("keyboard {keyboard:?}");
         }
+        self.keyboard_top = keyboard.occluded.map(|occluded| occluded.y0);
+        self.scroll_caret_into_view();
     }
 
     // How `windo` reaches the window on backends without text input of their own.
