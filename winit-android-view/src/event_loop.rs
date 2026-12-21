@@ -11,7 +11,7 @@ use android_view::jni::sys::{jint, jlong};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
     CallbackCtx, Configuration, Context, EditorInfo, InputConnection, InsetsType, KeyEvent,
-    MotionEvent, Rect, SurfaceHolder, View, ViewPeer, WindowInsets, register_view_peer,
+    MotionEvent, Rect, SurfaceHolder, View, ViewPeer, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
 use text_input_client::{KeyboardState, TextInputClient};
@@ -49,11 +49,11 @@ type AppSlot = Rc<RefCell<Option<Box<dyn Handler>>>>;
 fn keyboard_state<'local>(
     env: &mut JNIEnv<'local>,
     view: &View<'local>,
-    insets: &WindowInsets,
     size: PhysicalSize<u32>,
-) -> KeyboardState {
-    let ime = insets.insets(InsetsType::IME);
-    let visible = insets.is_visible(InsetsType::IME);
+) -> Option<KeyboardState> {
+    // `None` while the view is detached.
+    let ime = view.window_insets(env, InsetsType::IME)?;
+    let visible = view.window_insets_visible(env, InsetsType::IME);
     let (x, y) = view.location_in_window(env);
     let (root_width, root_height) = view.root_view_size(env);
     let (width, height) = (size.width as jint, size.height as jint);
@@ -64,7 +64,7 @@ fn keyboard_state<'local>(
     let y1 = (root_height - y).min(height);
     let occluded = (ime.bottom > 0 && x0 < x1 && y0 < y1)
         .then(|| text_input_client::Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64));
-    KeyboardState::new(visible, occluded)
+    Some(KeyboardState::new(visible, occluded))
 }
 
 fn scale_factor<'local>(env: &mut JNIEnv<'local>, context: &Context<'local>) -> f64 {
@@ -947,8 +947,8 @@ impl ViewPeer for Peer {
     ) {
         let surface_size = PhysicalSize::new(width as u32, height as u32);
         // The part of the view under the keyboard changes with the view's bounds.
-        if let Some(insets) = ctx.view.root_window_insets(&mut ctx.env) {
-            self.keyboard = keyboard_state(&mut ctx.env, &ctx.view, &insets, surface_size);
+        if let Some(keyboard) = keyboard_state(&mut ctx.env, &ctx.view, surface_size) {
+            self.keyboard = keyboard;
         }
         let context = ctx.view.context(&mut ctx.env);
         let scale_factor = scale_factor(&mut ctx.env, &context);
@@ -1004,13 +1004,11 @@ impl ViewPeer for Peer {
         }
     }
 
-    fn on_apply_window_insets<'local>(
-        &mut self,
-        ctx: &mut CallbackCtx<'local>,
-        insets: &WindowInsets,
-    ) {
+    fn on_apply_window_insets(&mut self, ctx: &mut CallbackCtx<'_>) {
         let size = self.active.shared.state.lock().unwrap().surface_size;
-        self.keyboard = keyboard_state(&mut ctx.env, &ctx.view, insets, size);
+        if let Some(keyboard) = keyboard_state(&mut ctx.env, &ctx.view, size) {
+            self.keyboard = keyboard;
+        }
         if self.keyboard != self.keyboard_reported {
             self.iteration(ctx, |_, _, _| {});
         }
