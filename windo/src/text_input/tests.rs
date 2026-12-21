@@ -282,26 +282,3 @@ fn keys_map_to_actions() {
         Some(TextAction::Redo)
     );
 }
-
-#[test]
-fn requests_accumulate_per_window() {
-    use winit_core::window::WindowId;
-
-    use super::window_ext::{forget_requests, push_request, take_requests};
-    use crate::app::Request;
-
-    let (a, b) = (WindowId::from_raw(1), WindowId::from_raw(2));
-    push_request(a, &Request::Start);
-    push_request(a, &Request::Changed(TextInputUpdate::SelectionChanged));
-    push_request(b, &Request::Stop);
-    push_request(b, &Request::Changed(TextInputUpdate::Reset));
-    forget_requests(b);
-
-    let taken = take_requests();
-    assert_eq!(taken.len(), 1);
-    let (window, pending) = taken[0];
-    assert_eq!(window, a);
-    // Starting while the input method may be composing for another field discards its state.
-    assert_eq!((pending.active, pending.changed, pending.reset), (Some(true), true, true));
-    assert!(take_requests().is_empty());
-}

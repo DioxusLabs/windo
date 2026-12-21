@@ -3,7 +3,7 @@
 //! This crate only holds the [`Handler`] trait, so that winit backends can accept one without
 //! depending on `windo`, which depends on them. Applications use it through `windo`.
 
-use text_input_client::{TextInputClient, TextInputUpdate};
+use text_input_client::TextInputClient;
 use winit_core::application::ApplicationHandler;
 use winit_core::application::macos::ApplicationHandlerExtMacOS;
 use winit_core::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -17,24 +17,20 @@ use winit_core::window::{Window, WindowId};
 pub trait Handler: ApplicationHandler {
     /// The document that has keyboard focus in `window`, if any.
     ///
+    /// Text input is on for as long as this returns a document: the input method is enabled
+    /// and, where there is one, the on-screen keyboard is shown. Return `None` when no text
+    /// field has focus.
+    ///
     /// The system reads and edits it between handler callbacks, always on the event loop's
-    /// thread. Geometry it reports must be in the window's surface coordinates, in physical
-    /// pixels.
+    /// thread, and learns of changes made by the application from
+    /// [`TextInputClient::take_update`], which it calls after every handler callback. When
+    /// focus moves to another text field, so that this returns a different document, that
+    /// document reports [`TextInputUpdate::Reset`](text_input_client::TextInputUpdate::Reset).
+    ///
+    /// Geometry it reports must be in the window's surface coordinates, in physical pixels.
     fn text_input(&mut self, window: WindowId) -> Option<&mut dyn TextInputClient> {
         let _ = window;
         None
-    }
-
-    /// The system edited the document returned by [`text_input`](Self::text_input).
-    ///
-    /// This is where to request a redraw. The change must not be reported back to the system.
-    fn text_input_edited(
-        &mut self,
-        event_loop: &dyn ActiveEventLoop,
-        window: WindowId,
-        update: TextInputUpdate,
-    ) {
-        let _ = (event_loop, window, update);
     }
 
     /// The window with the given id.
@@ -111,15 +107,6 @@ macro_rules! forward_handler {
         impl<H: Handler + ?Sized> Handler for $ty {
             fn text_input(&mut self, window: WindowId) -> Option<&mut dyn TextInputClient> {
                 (**self).text_input(window)
-            }
-
-            fn text_input_edited(
-                &mut self,
-                event_loop: &dyn ActiveEventLoop,
-                window: WindowId,
-                update: TextInputUpdate,
-            ) {
-                (**self).text_input_edited(event_loop, window, update);
             }
 
             fn window(&self, window: WindowId) -> Option<&dyn Window> {

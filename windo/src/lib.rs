@@ -7,6 +7,10 @@
 //!
 //! - [`text_input`]: text input through a document that the application owns.
 //!
+//! Everything goes through the handler: `windo` adds nothing to `Window` or `ActiveEventLoop`.
+//! What the application has to tell the system is read from what the handler returns, after
+//! each callback.
+//!
 //! `Box<dyn ApplicationHandler>` cannot be downcast and `winit-core` has no hook for a handler
 //! like this, so `windo` sits between the application and the backend instead:
 //!

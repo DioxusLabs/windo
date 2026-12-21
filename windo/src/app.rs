@@ -12,47 +12,7 @@ use winit_core::window::{
     ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, ImeRequestError, WindowId,
 };
 
-use crate::text_input::window_ext::{forget_requests, take_requests};
 use crate::text_input::{apply_ime_event, ime_request_data};
-
-/// A request made through [`WindowTextInputExt`](crate::text_input::WindowTextInputExt).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Request {
-    /// `start_text_input`.
-    Start,
-    /// `stop_text_input`.
-    Stop,
-    /// `text_input_changed`.
-    Changed(TextInputUpdate),
-}
-
-/// What the application asked for, for one window, since the [`App`] last looked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Pending {
-    /// Show (`true`) or hide (`false`) the input method.
-    pub(crate) active: Option<bool>,
-    /// The document, its layout or its traits changed.
-    pub(crate) changed: bool,
-    /// The input method's own state is stale and has to be discarded.
-    pub(crate) reset: bool,
-}
-
-impl Pending {
-    pub(crate) fn push(&mut self, request: &Request) {
-        match request {
-            Request::Start => {
-                // Moving between fields: whatever the input method was composing is not ours.
-                self.reset |= self.active != Some(false);
-                self.active = Some(true);
-            },
-            Request::Stop => self.active = Some(false),
-            Request::Changed(update) => {
-                self.changed = true;
-                self.reset |= matches!(update, TextInputUpdate::Reset);
-            },
-        }
-    }
-}
 
 /// `Window::request_ime_update` for the window with the given id.
 ///
@@ -81,8 +41,6 @@ fn request_ime_update<H: Handler>(
 
 #[derive(Debug, Default)]
 struct WindowState {
-    /// The application asked for text input.
-    active: bool,
     /// What the input method was last told, if it is enabled.
     sent: Option<ImeRequestData>,
     /// The backend refused to enable the input method.
@@ -96,8 +54,10 @@ struct WindowState {
 /// enough, since it also covers backends that take the handler directly.
 ///
 /// `Ime` events for a window with a [`text_input`](Handler::text_input) are applied to it and
-/// not passed on; everything else is passed through unchanged. After every callback the input
-/// method is told what changed in the document.
+/// not passed on; everything else is passed through unchanged. After every callback the
+/// document is asked what changed
+/// ([`TextInputClient::take_update`](text_input_client::TextInputClient::take_update)) and the
+/// input method is told.
 #[derive(Debug)]
 pub struct App<H> {
     handler: H,
@@ -121,26 +81,38 @@ impl<H: Handler> App<H> {
         self.handler
     }
 
-    /// Carry out what the application asked for through `WindowTextInputExt`.
+    /// Tell the input method of every window what the application changed.
     fn flush(&mut self, event_loop: &dyn ActiveEventLoop) {
-        for (id, pending) in take_requests() {
-            self.sync(event_loop, id, pending);
+        let windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        for id in windows {
+            let mut changed = false;
+            let mut reset = false;
+            if let Some(client) = self.handler.text_input(id) {
+                while let Some(update) = client.take_update() {
+                    changed = true;
+                    reset |= matches!(update, TextInputUpdate::Reset);
+                }
+            }
+            self.sync(event_loop, id, changed, reset);
         }
     }
 
-    fn sync(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, pending: Pending) {
+    /// Bring the input method of a window in line with its document.
+    ///
+    /// `changed` says that the document may differ from what the input method was last told;
+    /// without it only the document appearing or going away is acted on.
+    fn sync(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, changed: bool, reset: bool) {
         let state = self.windows.entry(id).or_default();
-        if let Some(active) = pending.active {
-            state.active = active;
-        }
-        if state.unsupported || (!state.active && state.sent.is_none()) {
+        if state.unsupported {
             return;
         }
         let data = match self.handler.text_input(id) {
-            Some(client) if state.active => Some(ime_request_data(client)),
-            _ => None,
+            Some(_) if !changed && state.sent.is_some() => return,
+            Some(client) => Some(ime_request_data(client)),
+            None if state.sent.is_none() => return,
+            None => None,
         };
-        let (disable, request) = plan_requests(state.sent.as_ref(), pending.reset, data.as_ref());
+        let (disable, request) = plan_requests(state.sent.as_ref(), reset, data.as_ref());
         if disable {
             let _ = request_ime_update(&self.handler, event_loop, id, ImeRequest::Disable);
             state.sent = None;
@@ -208,13 +180,16 @@ impl<H: Handler> ApplicationHandler for App<H> {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        // Every window is heard of here before it can take text input.
+        self.windows.entry(window_id).or_default();
         match event {
             WindowEvent::Ime(ime) => match self.handler.text_input(window_id) {
                 Some(client) => {
-                    if let Some(update) = apply_ime_event(client, &ime) {
-                        self.handler.text_input_edited(event_loop, window_id, update);
+                    if apply_ime_event(client, &ime).is_some() {
+                        // The input method made these changes, so it is not told about them.
+                        while client.take_update().is_some() {}
                         // The caret moved: the candidate window has to follow it.
-                        self.sync(event_loop, window_id, Pending::default());
+                        self.sync(event_loop, window_id, true, false);
                     }
                 },
                 None => {
@@ -224,7 +199,6 @@ impl<H: Handler> ApplicationHandler for App<H> {
             WindowEvent::Destroyed => {
                 self.handler.window_event(event_loop, window_id, event);
                 self.windows.remove(&window_id);
-                forget_requests(window_id);
             },
             event => self.handler.window_event(event_loop, window_id, event),
         }

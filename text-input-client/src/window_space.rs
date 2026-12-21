@@ -4,6 +4,7 @@ use std::ops::Range;
 use crate::client::forward_document_methods;
 use crate::{
     Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
+    TextInputUpdate, UpdateQueue,
 };
 
 /// Places a [`TextInputClient`] that reports geometry in its own layout space into window space.
@@ -20,17 +21,27 @@ pub struct WindowSpace<C> {
     origin: Point,
     scale: f64,
     clip: Option<Rect>,
+    updates: UpdateQueue,
 }
 
 impl<C: TextInputClient> WindowSpace<C> {
     /// Wrap `inner`, with no offset and a scale of `1.0`.
     pub fn new(inner: C) -> Self {
-        Self { inner, origin: Point::default(), scale: 1.0, clip: None }
+        Self {
+            inner,
+            origin: Point::default(),
+            scale: 1.0,
+            clip: None,
+            updates: UpdateQueue::new(),
+        }
     }
 
     /// The window-space position of the layout's origin (including any scroll offset).
     pub fn set_origin(&mut self, origin: Point) {
-        self.origin = origin;
+        if origin != self.origin {
+            self.origin = origin;
+            self.updates.push(TextInputUpdate::LayoutChanged);
+        }
     }
 
     pub fn origin(&self) -> Point {
@@ -39,7 +50,10 @@ impl<C: TextInputClient> WindowSpace<C> {
 
     /// The factor from layout units to window-space pixels.
     pub fn set_scale(&mut self, scale: f64) {
-        self.scale = scale;
+        if scale != self.scale {
+            self.scale = scale;
+            self.updates.push(TextInputUpdate::LayoutChanged);
+        }
     }
 
     pub fn scale(&self) -> f64 {
@@ -50,7 +64,17 @@ impl<C: TextInputClient> WindowSpace<C> {
     ///
     /// If set, this is what [`TextInputClient::bounds`] reports.
     pub fn set_clip(&mut self, clip: Option<Rect>) {
-        self.clip = clip;
+        if clip != self.clip {
+            self.clip = clip;
+            self.updates.push(TextInputUpdate::LayoutChanged);
+        }
+    }
+
+    /// Record a change that neither the wrapped client nor this wrapper can see, such as focus
+    /// moving to this field ([`TextInputUpdate::Reset`]), for
+    /// [`take_update`](TextInputClient::take_update).
+    pub fn notify(&mut self, update: TextInputUpdate) {
+        self.updates.push(update);
     }
 
     pub fn clip(&self) -> Option<Rect> {
@@ -120,5 +144,9 @@ impl<C: TextInputClient> TextInputClient for WindowSpace<C> {
     fn hit_test(&mut self, point: Point) -> Option<usize> {
         let point = self.to_layout(point);
         self.inner.hit_test(point)
+    }
+
+    fn take_update(&mut self) -> Option<TextInputUpdate> {
+        self.inner.take_update().or_else(|| self.updates.pop())
     }
 }

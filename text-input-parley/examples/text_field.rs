@@ -18,7 +18,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use parley::{
-    FontContext, GenericFamily, LayoutContext, PlainEditor, PositionedLayoutItem, StyleProperty,
+    FontContext, Generation, GenericFamily, LayoutContext, PlainEditor, PositionedLayoutItem,
+    StyleProperty,
 };
 use text_input_client::{
     Point, Selection, TextInputClient, TextInputTraits, TextInputUpdate, WindowSpace,
@@ -27,7 +28,7 @@ use text_input_parley::PlainEditorClient;
 use vello_cpu::kurbo::{Affine, Rect};
 use vello_cpu::peniko::Color;
 use vello_cpu::{Glyph, Pixmap, RenderContext, Resources};
-use windo::text_input::{WindowTextInputExt, apply_key_event};
+use windo::text_input::apply_key_event;
 use windo::{Handler, Plain};
 use winit::application::ApplicationHandler;
 use winit::event::{ButtonSource, ElementState, MouseButton, WindowEvent};
@@ -70,6 +71,10 @@ struct App {
     modifiers: ModifiersState,
     /// Where a pointer drag started, as a document offset.
     drag_anchor: Option<usize>,
+    /// The only widget is the text field, so it has focus whenever the window does.
+    focused: bool,
+    /// The state of the editor that was last drawn.
+    drawn: Option<Generation>,
 }
 
 impl App {
@@ -91,6 +96,8 @@ impl App {
             resources: Resources::new(),
             modifiers: ModifiersState::empty(),
             drag_anchor: None,
+            focused: false,
+            drawn: None,
         }
     }
 
@@ -119,17 +126,9 @@ impl App {
         editor.set_width(Some((width as f64 - 2.0 * padding).max(1.0) as f32));
         self.field.set_origin(Point::new(padding, padding));
 
-        // The text moved, as far as the input method is concerned.
-        graphics.window.text_input_changed(TextInputUpdate::LayoutChanged);
+        // The editor was changed directly, so the client has to be told.
+        self.field.inner_mut().notify(TextInputUpdate::LayoutChanged);
         graphics.window.request_redraw();
-    }
-
-    /// Tell the system and the screen about a change the application made itself.
-    fn changed(&self, update: TextInputUpdate) {
-        if let Some(graphics) = &self.graphics {
-            graphics.window.text_input_changed(update);
-            graphics.window.request_redraw();
-        }
     }
 
     fn draw(&mut self) {
@@ -241,30 +240,25 @@ impl ApplicationHandler for App {
         self.layout();
     }
 
+    fn about_to_wait(&mut self, _: &dyn ActiveEventLoop) {
+        self.redraw_if_changed();
+    }
+
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(window) = self.graphics.as_ref().map(|graphics| graphics.window.clone()) else {
+        if self.graphics.is_none() {
             return;
-        };
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.layout()
             },
             WindowEvent::RedrawRequested => self.draw(),
-            // The only widget is the text field, so it has focus whenever the window does.
-            WindowEvent::Focused(true) => window.start_text_input(),
-            WindowEvent::Focused(false) => window.stop_text_input(),
+            WindowEvent::Focused(focused) => self.focused = focused,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
-                let len = self.field.len();
-                if apply_key_event(&mut self.field, &event, self.modifiers) {
-                    // Which part of the text changed is not known here, and winit could not
-                    // use it anyway: say that everything did.
-                    self.changed(TextInputUpdate::TextChanged {
-                        range: 0..len,
-                        new_len: self.field.len(),
-                    });
-                }
+                // The client records what the key changed; nothing to report here.
+                apply_key_event(&mut self.field, &event, self.modifiers);
             },
             WindowEvent::PointerButton {
                 state,
@@ -285,7 +279,8 @@ impl ApplicationHandler for App {
                     self.drag_anchor = Some(anchor);
                     self.field.set_selection(Selection::new(anchor, offset));
                     // A click ends whatever was being composed.
-                    self.changed(TextInputUpdate::Reset);
+                    self.field.finish_composition();
+                    self.field.notify(TextInputUpdate::Reset);
                 },
                 ElementState::Released => self.drag_anchor = None,
             },
@@ -295,10 +290,7 @@ impl ApplicationHandler for App {
                 };
                 if let Some(offset) = self.field.hit_test(Point::new(position.x, position.y)) {
                     let selection = Selection::new(anchor, offset);
-                    if selection != self.field.selection() {
-                        self.field.set_selection(selection);
-                        self.changed(TextInputUpdate::SelectionChanged);
-                    }
+                    self.field.set_selection(selection);
                 }
             },
             _ => {},
@@ -306,20 +298,29 @@ impl ApplicationHandler for App {
     }
 }
 
-impl Handler for App {
-    fn text_input(&mut self, _: WindowId) -> Option<&mut dyn TextInputClient> {
-        Some(&mut self.field)
-    }
-
-    fn text_input_edited(&mut self, _: &dyn ActiveEventLoop, _: WindowId, update: TextInputUpdate) {
+impl App {
+    /// Redraw if the editor changed, whoever changed it: this, or the input method.
+    fn redraw_if_changed(&mut self) {
+        let generation = self.field.inner().editor().generation();
+        if self.drawn == Some(generation) {
+            return;
+        }
+        self.drawn = Some(generation);
         if std::env::var_os("TEXT_FIELD_LOG").is_some() {
             let text = self.field.text(0..self.field.len());
             let (selection, composition) = (self.field.selection(), self.field.composition());
-            eprintln!("{update:?}: {text:?} {selection:?} composition {composition:?}");
+            eprintln!("{text:?} {selection:?} composition {composition:?}");
         }
         if let Some(graphics) = &self.graphics {
             graphics.window.request_redraw();
         }
+    }
+}
+
+impl Handler for App {
+    fn text_input(&mut self, _: WindowId) -> Option<&mut dyn TextInputClient> {
+        // Returning the document is what turns the input method on.
+        self.focused.then_some(&mut self.field as &mut dyn TextInputClient)
     }
 
     // Only used on backends that `windo` has no direct support for.

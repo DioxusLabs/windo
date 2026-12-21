@@ -347,3 +347,63 @@ fn simple_document_actions() {
     assert_eq!(d.as_str(), " bar\n\n");
     assert!(!d.perform_action(TextAction::Paste));
 }
+
+fn updates(client: &mut impl TextInputClient) -> Vec<TextInputUpdate> {
+    std::iter::from_fn(|| client.take_update()).collect()
+}
+
+#[test]
+fn changes_are_recorded_in_order() {
+    let mut doc = SimpleDocument::new("日本");
+    assert!(updates(&mut doc).is_empty());
+
+    doc.replace(3..6, "é");
+    doc.set_selection(Selection::caret(0));
+    // Setting the selection it already has is not a change.
+    doc.set_selection(Selection::caret(0));
+    doc.perform_action(TextAction::Move(Movement::Forward));
+    assert_eq!(updates(&mut doc), [
+        TextInputUpdate::TextChanged { range: 3..6, new_len: 2 },
+        TextInputUpdate::SelectionChanged,
+    ]);
+    assert!(updates(&mut doc).is_empty());
+
+    // Composing is recorded like any other edit; a platform adapter drops what it caused.
+    doc.set_composing_text("ni", None);
+    assert_eq!(updates(&mut doc)[0], TextInputUpdate::TextChanged { range: 3..3, new_len: 2 });
+}
+
+#[test]
+fn update_queue_stays_small() {
+    let mut queue = UpdateQueue::new();
+    for _ in 0..10 {
+        queue.push(TextInputUpdate::LayoutChanged);
+    }
+    queue.push(TextInputUpdate::SelectionChanged);
+    assert_eq!(queue.pop(), Some(TextInputUpdate::LayoutChanged));
+    assert_eq!(queue.pop(), Some(TextInputUpdate::SelectionChanged));
+    assert!(queue.is_empty());
+
+    // A reset says everything that came before it.
+    queue.push(TextInputUpdate::TextChanged { range: 0..1, new_len: 1 });
+    queue.push(TextInputUpdate::Reset);
+    assert_eq!(queue.pop(), Some(TextInputUpdate::Reset));
+    assert!(queue.is_empty());
+
+    for at in 0..2 * UpdateQueue::CAPACITY {
+        queue.push(TextInputUpdate::TextChanged { range: at..at, new_len: 1 });
+    }
+    assert_eq!(queue.pop(), Some(TextInputUpdate::Reset));
+}
+
+#[test]
+fn window_space_reports_its_own_and_inner_changes() {
+    let mut field = WindowSpace::new(SimpleDocument::new("abc"));
+    field.set_origin(Point::new(5.0, 5.0));
+    field.set_origin(Point::new(5.0, 5.0));
+    field.set_selection(Selection::caret(1));
+    assert_eq!(updates(&mut field), [
+        TextInputUpdate::SelectionChanged,
+        TextInputUpdate::LayoutChanged
+    ]);
+}

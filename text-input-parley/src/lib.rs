@@ -23,7 +23,7 @@ use parley::{
 };
 use text_input_client::{
     Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
-    adjust_offset, adjust_range, clamp_range, floor_char_boundary,
+    TextInputUpdate, UpdateQueue, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
 };
 
 #[cfg(test)]
@@ -40,6 +40,7 @@ where
     font_cx: F,
     layout_cx: L,
     traits: TextInputTraits,
+    updates: UpdateQueue,
     brush: PhantomData<T>,
 }
 
@@ -51,7 +52,14 @@ where
     L: BorrowMut<LayoutContext<T>>,
 {
     pub fn new(editor: E, font_cx: F, layout_cx: L) -> Self {
-        Self { editor, font_cx, layout_cx, traits: TextInputTraits::default(), brush: PhantomData }
+        Self {
+            editor,
+            font_cx,
+            layout_cx,
+            traits: TextInputTraits::default(),
+            updates: UpdateQueue::new(),
+            brush: PhantomData,
+        }
     }
 
     /// Set the properties reported by [`TextInputClient::traits`].
@@ -75,6 +83,13 @@ where
     /// A driver for the editor, for edits that do not go through [`TextInputClient`].
     pub fn driver(&mut self) -> PlainEditorDriver<'_, T> {
         self.editor.borrow_mut().driver(self.font_cx.borrow_mut(), self.layout_cx.borrow_mut())
+    }
+
+    /// Record a change made other than through [`TextInputClient`], for
+    /// [`take_update`](TextInputClient::take_update): to the editor directly (through
+    /// [`editor_mut`](Self::editor_mut) or [`driver`](Self::driver)), or to the traits.
+    pub fn notify(&mut self, update: TextInputUpdate) {
+        self.updates.push(update);
     }
 
     /// The editor with an up-to-date layout.
@@ -121,7 +136,11 @@ where
         let text = self.editor().raw_text();
         let anchor = floor_char_boundary(text, selection.anchor);
         let focus = floor_char_boundary(text, selection.focus);
+        if Selection::new(anchor, focus) == self.selection() {
+            return;
+        }
         self.driver().select_byte_range(anchor, focus);
+        self.updates.push(TextInputUpdate::SelectionChanged);
     }
 
     fn composition(&self) -> Option<Range<usize>> {
@@ -167,6 +186,7 @@ where
         if let Some(composition) = composition {
             driver.set_compose_byte_range(composition.start, composition.end);
         }
+        self.updates.push(TextInputUpdate::TextChanged { range, new_len: text.len() });
     }
 
     fn rects_for_range(&mut self, range: Range<usize>, sink: &mut dyn FnMut(RangeRect)) {
@@ -237,6 +257,50 @@ where
     }
 
     fn perform_action(&mut self, action: TextAction) -> bool {
+        let (old_len, old_selection) = (self.len(), self.selection());
+        let recorded = self.updates.clone();
+        let handled = self.perform_unrecorded(action);
+        // Describe what the action did as one change, whichever way it was carried out.
+        self.updates = recorded;
+        let (new_len, selection) = (self.len(), self.selection());
+        if new_len != old_len {
+            let selected = old_selection.range();
+            let update = match (new_len + selected.len()).checked_sub(old_len) {
+                // The selection was replaced by what was inserted.
+                Some(inserted) if !selected.is_empty() || new_len > old_len => {
+                    TextInputUpdate::TextChanged { range: selected, new_len: inserted }
+                },
+                // Text next to the caret was deleted, which left the caret where it started.
+                _ => {
+                    let start = selection.start().min(selected.start);
+                    let range = start..start + (old_len - new_len);
+                    TextInputUpdate::TextChanged { range, new_len: 0 }
+                },
+            };
+            self.updates.push(update);
+        } else if selection != old_selection {
+            self.updates.push(TextInputUpdate::SelectionChanged);
+        }
+        handled
+    }
+
+    fn traits(&self) -> TextInputTraits {
+        self.traits.clone()
+    }
+
+    fn take_update(&mut self) -> Option<TextInputUpdate> {
+        self.updates.pop()
+    }
+}
+
+impl<T, E, F, L> PlainEditorClient<T, E, F, L>
+where
+    T: Brush,
+    E: BorrowMut<PlainEditor<T>>,
+    F: BorrowMut<FontContext>,
+    L: BorrowMut<LayoutContext<T>>,
+{
+    fn perform_unrecorded(&mut self, action: TextAction) -> bool {
         let rtl = self.laid_out().try_layout().is_some_and(|l| l.is_rtl());
         let read_only = self.traits.read_only;
         let multiline = self.traits.multiline;
@@ -315,9 +379,5 @@ where
             _ => return false,
         }
         true
-    }
-
-    fn traits(&self) -> TextInputTraits {
-        self.traits.clone()
     }
 }

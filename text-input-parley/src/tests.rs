@@ -1,6 +1,7 @@
 use parley::{FontContext, LayoutContext, PlainEditor};
 use text_input_client::{
-    Movement, Point, Selection, TextAction, TextInputClient, TextInputClientExt, WindowSpace,
+    Movement, Point, Selection, TextAction, TextInputClient, TextInputClientExt, TextInputUpdate,
+    WindowSpace,
 };
 
 use crate::PlainEditorClient;
@@ -246,4 +247,37 @@ fn borrowed_form() {
     }
     assert_eq!(editor.raw_text(), "你");
     assert!(!editor.is_composing());
+}
+
+fn updates(client: &mut Client) -> Vec<TextInputUpdate> {
+    std::iter::from_fn(|| client.take_update()).collect()
+}
+
+#[test]
+fn changes_are_recorded() {
+    let mut c = client("日本語");
+    updates(&mut c);
+
+    c.replace(3..6, "é");
+    assert_eq!(updates(&mut c), [TextInputUpdate::TextChanged { range: 3..6, new_len: 2 }]);
+
+    // Actions are one change each, with the range that the editor chose.
+    c.set_selection(Selection::caret(5));
+    assert!(c.perform_action(TextAction::Delete(Movement::Backward)));
+    assert!(c.perform_action(TextAction::Delete(Movement::Forward)));
+    c.set_selection(Selection::new(0, 3));
+    assert!(c.perform_action(TextAction::InsertLineBreak));
+    assert!(c.perform_action(TextAction::SelectAll));
+    assert_eq!(updates(&mut c), [
+        TextInputUpdate::SelectionChanged,
+        TextInputUpdate::TextChanged { range: 3..5, new_len: 0 },
+        TextInputUpdate::TextChanged { range: 3..6, new_len: 0 },
+        TextInputUpdate::SelectionChanged,
+        TextInputUpdate::TextChanged { range: 0..3, new_len: 1 },
+        TextInputUpdate::SelectionChanged,
+    ]);
+    assert_eq!(c.text(0..c.len()), "\n");
+
+    c.notify(TextInputUpdate::LayoutChanged);
+    assert_eq!(updates(&mut c), [TextInputUpdate::LayoutChanged]);
 }

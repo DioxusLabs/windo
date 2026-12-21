@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::{
-    Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputClientExt,
-    TextInputTraits, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
+    Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
+    TextInputUpdate, UpdateQueue, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
 };
 
 /// A minimal [`TextInputClient`] backed by a `String`.
@@ -20,6 +20,7 @@ pub struct SimpleDocument {
     pub cell: (f64, f64),
     pub traits: TextInputTraits,
     batch_depth: usize,
+    updates: UpdateQueue,
 }
 
 impl Default for SimpleDocument {
@@ -40,11 +41,25 @@ impl SimpleDocument {
             cell: (10.0, 20.0),
             traits: TextInputTraits::default(),
             batch_depth: 0,
+            updates: UpdateQueue::new(),
         }
     }
 
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// Record a change that the document cannot see itself, such as to [`traits`](Self::traits)
+    /// or [`cell`](Self::cell), for [`take_update`](TextInputClient::take_update).
+    pub fn notify(&mut self, update: TextInputUpdate) {
+        self.updates.push(update);
+    }
+
+    fn set_selection_recorded(&mut self, selection: Selection) {
+        if selection != self.selection {
+            self.selection = selection;
+            self.updates.push(TextInputUpdate::SelectionChanged);
+        }
     }
 
     /// How many [`begin_batch`](TextInputClient::begin_batch) calls are currently open.
@@ -100,10 +115,10 @@ impl TextInputClient for SimpleDocument {
     }
 
     fn set_selection(&mut self, selection: Selection) {
-        self.selection = Selection::new(
+        self.set_selection_recorded(Selection::new(
             floor_char_boundary(&self.text, selection.anchor),
             floor_char_boundary(&self.text, selection.focus),
-        );
+        ));
     }
 
     fn composition(&self) -> Option<Range<usize>> {
@@ -117,7 +132,12 @@ impl TextInputClient for SimpleDocument {
 
     fn replace(&mut self, range: Range<usize>, text: &str) {
         let range = clamp_range(&self.text, range);
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
         self.text.replace_range(range.clone(), text);
+        self.updates
+            .push(TextInputUpdate::TextChanged { range: range.clone(), new_len: text.len() });
         self.selection = Selection::new(
             adjust_offset(self.selection.anchor, &range, text.len()),
             adjust_offset(self.selection.focus, &range, text.len()),
@@ -233,14 +253,14 @@ impl TextInputClient for SimpleDocument {
                         None => return false,
                     }
                 };
-                self.selection = Selection::caret(offset);
+                self.set_selection_recorded(Selection::caret(offset));
                 true
             },
             TextAction::Extend(movement) => {
                 let Some(focus) = self.offset_for_movement(self.selection.focus, movement) else {
                     return false;
                 };
-                self.selection.focus = focus;
+                self.set_selection_recorded(Selection::new(self.selection.anchor, focus));
                 true
             },
             TextAction::Delete(movement) => {
@@ -255,7 +275,7 @@ impl TextInputClient for SimpleDocument {
                     range = range.start.min(to)..range.start.max(to);
                 }
                 self.replace(range.clone(), "");
-                self.selection = Selection::caret(range.start);
+                self.set_selection_recorded(Selection::caret(range.start));
                 true
             },
             TextAction::InsertLineBreak if self.traits.multiline && !self.traits.read_only => {
@@ -263,7 +283,7 @@ impl TextInputClient for SimpleDocument {
                 true
             },
             TextAction::SelectAll => {
-                self.selection = Selection::new(0, self.text.len());
+                self.set_selection_recorded(Selection::new(0, self.text.len()));
                 true
             },
             _ => false,
@@ -272,5 +292,9 @@ impl TextInputClient for SimpleDocument {
 
     fn traits(&self) -> TextInputTraits {
         self.traits.clone()
+    }
+
+    fn take_update(&mut self) -> Option<TextInputUpdate> {
+        self.updates.pop()
     }
 }

@@ -24,7 +24,7 @@ pub use geometry::{Point, Rect};
 pub use simple::SimpleDocument;
 pub use types::{
     AutoCapitalize, EnterKeyType, Movement, Purpose, RangeRect, Selection, TextAction,
-    TextInputTraits, TextInputUpdate,
+    TextInputTraits, TextInputUpdate, UpdateQueue,
 };
 pub use window_space::WindowSpace;
 

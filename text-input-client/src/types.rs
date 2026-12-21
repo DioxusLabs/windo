@@ -1,4 +1,5 @@
 use core::ops::Range;
+use std::collections::VecDeque;
 
 use crate::Rect;
 
@@ -226,11 +227,9 @@ impl Default for TextInputTraits {
     }
 }
 
-/// A notification from the application to the system that the state it reads through
-/// [`TextInputClient`](crate::TextInputClient) changed *other than* through the client.
-///
-/// Changes the system itself makes through the client must not be reported: the platform adapter
-/// already knows about them.
+/// A change to the state that the system reads through
+/// [`TextInputClient`](crate::TextInputClient), as handed out by
+/// [`TextInputClient::take_update`](crate::TextInputClient::take_update).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextInputUpdate {
@@ -251,4 +250,46 @@ pub enum TextInputUpdate {
     /// example the user clicked elsewhere while composing). The input method must discard its
     /// state. The application is expected to have ended its composition already.
     Reset,
+}
+
+/// The changes a [`TextInputClient`](crate::TextInputClient) has not handed out yet, for
+/// implementing [`take_update`](crate::TextInputClient::take_update).
+///
+/// It stays small without being drained: a change that says nothing new is dropped, a
+/// [`Reset`](TextInputUpdate::Reset) replaces everything before it, and so does reaching
+/// [`CAPACITY`](Self::CAPACITY).
+#[derive(Clone, Debug, Default)]
+pub struct UpdateQueue(VecDeque<TextInputUpdate>);
+
+impl UpdateQueue {
+    /// The number of changes kept before they are summarised as one `Reset`.
+    pub const CAPACITY: usize = 64;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record a change.
+    pub fn push(&mut self, update: TextInputUpdate) {
+        let repeated = !matches!(update, TextInputUpdate::TextChanged { .. })
+            && self.0.back() == Some(&update);
+        if repeated {
+            return;
+        }
+        if update == TextInputUpdate::Reset || self.0.len() >= Self::CAPACITY {
+            self.0.clear();
+            self.0.push_back(TextInputUpdate::Reset);
+        } else {
+            self.0.push_back(update);
+        }
+    }
+
+    /// The oldest change that was recorded and not taken yet.
+    pub fn pop(&mut self) -> Option<TextInputUpdate> {
+        self.0.pop_front()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }

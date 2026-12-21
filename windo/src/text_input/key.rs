@@ -1,6 +1,6 @@
 //! Keyboard events as [`TextAction`]s.
 
-use text_input_client::{Movement, TextAction, TextInputClient, TextInputClientExt};
+use text_input_client::{Movement, TextAction, TextInputClient};
 use winit_core::event::KeyEvent;
 use winit_core::keyboard::{Key, ModifiersState, NamedKey};
 

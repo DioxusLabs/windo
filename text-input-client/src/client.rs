@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::{Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputTraits};
+use crate::{
+    Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputTraits, TextInputUpdate,
+};
 
 /// How many bytes the default UTF-16 conversions read per [`TextInputClient::text`] call.
 const SCAN_CHUNK: usize = 256;
@@ -134,102 +136,14 @@ pub trait TextInputClient {
         TextInputTraits::default()
     }
 
-    // --- UTF-16 conversion ---
-
-    /// The number of UTF-16 code units in `range`.
-    ///
-    /// The default implementation scans the range. Override it if the document keeps an index.
-    fn utf16_len(&self, range: Range<usize>) -> usize {
-        let end = range.end.min(self.len());
-        let mut pos = range.start;
-        let mut units = 0;
-        while pos < end {
-            let chunk = self.text(pos..(pos + SCAN_CHUNK).min(end));
-            if chunk.is_empty() {
-                break;
-            }
-            units += chunk.chars().map(char::len_utf16).sum::<usize>();
-            pos += chunk.len();
-        }
-        units
-    }
-
-    /// The byte offset that is `delta` UTF-16 code units after (or, if negative, before) the
-    /// byte offset `from`, clamped to the document.
-    ///
-    /// If the result would fall inside a surrogate pair it is rounded down to the start of that
-    /// character.
-    ///
-    /// The default implementation scans only the text between `from` and the result, which keeps
-    /// "n units before/after the caret" queries cheap however long the document is.
-    fn offset_by_utf16(&self, from: usize, delta: isize) -> usize {
-        let len = self.len();
-        let mut pos = from.min(len);
-        let mut remaining = delta.unsigned_abs();
-        if delta >= 0 {
-            while remaining > 0 && pos < len {
-                let chunk = self.text(pos..(pos + SCAN_CHUNK).min(len));
-                if chunk.is_empty() {
-                    break;
-                }
-                for ch in chunk.chars() {
-                    if ch.len_utf16() > remaining {
-                        return pos;
-                    }
-                    remaining -= ch.len_utf16();
-                    pos += ch.len_utf8();
-                    if remaining == 0 {
-                        return pos;
-                    }
-                }
-            }
-        } else {
-            while remaining > 0 && pos > 0 {
-                let chunk = self.text(pos.saturating_sub(SCAN_CHUNK)..pos);
-                if chunk.is_empty() {
-                    break;
-                }
-                for ch in chunk.chars().rev() {
-                    pos -= ch.len_utf8();
-                    if ch.len_utf16() >= remaining {
-                        return pos;
-                    }
-                    remaining -= ch.len_utf16();
-                }
-            }
-        }
-        pos
-    }
-
-    /// Convert an absolute byte offset to an absolute UTF-16 offset.
-    ///
-    /// The default implementation is `O(offset)`.
-    fn utf8_to_utf16(&self, offset: usize) -> usize {
-        self.utf16_len(0..offset)
-    }
-
-    /// Convert an absolute UTF-16 offset to an absolute byte offset.
-    ///
-    /// The default implementation is `O(offset)`.
-    fn utf16_to_utf8(&self, offset: usize) -> usize {
-        self.offset_by_utf16(0, offset.min(isize::MAX as usize) as isize)
-    }
-}
-
-/// The edits that input methods make, expressed in terms of [`TextInputClient`].
-///
-/// These are what push-model events translate to (winit's `Ime::Preedit`, `Ime::Commit` and
-/// `Ime::DeleteSurrounding`; Wayland `text-input-v3`), and what the pull-model platforms' compound
-/// calls decompose into (`setComposingText` / `commitText` / `deleteSurroundingText` on Android,
-/// `setMarkedText:` / `insertText:` on Apple platforms).
-///
-/// This trait is implemented for every [`TextInputClient`].
-pub trait TextInputClientExt: TextInputClient {
-    /// The range that newly entered text replaces: the composition if there is one, otherwise
-    /// the selection.
-    fn replacement_range(&self) -> Range<usize> {
-        self.composition().unwrap_or_else(|| self.selection().range())
-    }
+    // --- Input method edits ---
+    //
+    // These are what push-model events translate to (winit's `Ime::Preedit`, `Ime::Commit` and
+    // `Ime::DeleteSurrounding`; Wayland `text-input-v3`), and what the pull-model platforms'
+    // compound calls are (`setComposingText` / `commitText` / `deleteSurroundingText` on
+    // Android, `setMarkedText:` / `insertText:` on Apple platforms). The defaults are built on
+    // the methods above. Override them to tell these edits apart from other replacements, for
+    // example to report them as composition events.
 
     /// Replace the composition (or, if there is none, the selection) with `text` and mark it as
     /// being composed.
@@ -318,6 +232,118 @@ pub trait TextInputClientExt: TextInputClient {
         self.end_batch();
     }
 
+    // --- Changes ---
+
+    /// The next change to what this client reports that has not been handed out yet, oldest
+    /// first, or `None` when there is none.
+    ///
+    /// This is how the system learns of changes: it calls this until it returns `None` whenever
+    /// the application has had the chance to change something. An implementation records every
+    /// change, whoever made it: [`replace`](Self::replace) records a
+    /// [`TextChanged`](TextInputUpdate::TextChanged), [`set_selection`](Self::set_selection) a
+    /// [`SelectionChanged`](TextInputUpdate::SelectionChanged), and so on.
+    /// [`UpdateQueue`](crate::UpdateQueue) holds them. A platform adapter that edits the
+    /// document itself takes and drops the changes it caused before returning.
+    ///
+    /// The default reports nothing, which suits a client that the system only reads right
+    /// after it was told about a change in some other way.
+    fn take_update(&mut self) -> Option<TextInputUpdate> {
+        None
+    }
+
+    // --- UTF-16 conversion ---
+
+    /// The number of UTF-16 code units in `range`.
+    ///
+    /// The default implementation scans the range. Override it if the document keeps an index.
+    fn utf16_len(&self, range: Range<usize>) -> usize {
+        let end = range.end.min(self.len());
+        let mut pos = range.start;
+        let mut units = 0;
+        while pos < end {
+            let chunk = self.text(pos..(pos + SCAN_CHUNK).min(end));
+            if chunk.is_empty() {
+                break;
+            }
+            units += chunk.chars().map(char::len_utf16).sum::<usize>();
+            pos += chunk.len();
+        }
+        units
+    }
+
+    /// The byte offset that is `delta` UTF-16 code units after (or, if negative, before) the
+    /// byte offset `from`, clamped to the document.
+    ///
+    /// If the result would fall inside a surrogate pair it is rounded down to the start of that
+    /// character.
+    ///
+    /// The default implementation scans only the text between `from` and the result, which keeps
+    /// "n units before/after the caret" queries cheap however long the document is.
+    fn offset_by_utf16(&self, from: usize, delta: isize) -> usize {
+        let len = self.len();
+        let mut pos = from.min(len);
+        let mut remaining = delta.unsigned_abs();
+        if delta >= 0 {
+            while remaining > 0 && pos < len {
+                let chunk = self.text(pos..(pos + SCAN_CHUNK).min(len));
+                if chunk.is_empty() {
+                    break;
+                }
+                for ch in chunk.chars() {
+                    if ch.len_utf16() > remaining {
+                        return pos;
+                    }
+                    remaining -= ch.len_utf16();
+                    pos += ch.len_utf8();
+                    if remaining == 0 {
+                        return pos;
+                    }
+                }
+            }
+        } else {
+            while remaining > 0 && pos > 0 {
+                let chunk = self.text(pos.saturating_sub(SCAN_CHUNK)..pos);
+                if chunk.is_empty() {
+                    break;
+                }
+                for ch in chunk.chars().rev() {
+                    pos -= ch.len_utf8();
+                    if ch.len_utf16() >= remaining {
+                        return pos;
+                    }
+                    remaining -= ch.len_utf16();
+                }
+            }
+        }
+        pos
+    }
+
+    /// Convert an absolute byte offset to an absolute UTF-16 offset.
+    ///
+    /// The default implementation is `O(offset)`.
+    fn utf8_to_utf16(&self, offset: usize) -> usize {
+        self.utf16_len(0..offset)
+    }
+
+    /// Convert an absolute UTF-16 offset to an absolute byte offset.
+    ///
+    /// The default implementation is `O(offset)`.
+    fn utf16_to_utf8(&self, offset: usize) -> usize {
+        self.offset_by_utf16(0, offset.min(isize::MAX as usize) as isize)
+    }
+}
+
+/// Helpers for platform adapters that only combine [`TextInputClient`] methods, so that an
+/// implementation has no reason to change them.
+///
+/// This trait is implemented for every [`TextInputClient`].
+pub trait TextInputClientExt: TextInputClient {
+    /// The range that newly entered text replaces: the composition if there is one, otherwise
+    /// the selection.
+    fn replacement_range(&self) -> Range<usize> {
+        self.composition().unwrap_or_else(|| self.selection().range())
+    }
+
     /// [`delete_surrounding`](Self::delete_surrounding) with lengths in UTF-16 code units, as
     /// Android's `deleteSurroundingText` counts them.
     fn delete_surrounding_utf16(&mut self, before: usize, after: usize) {
@@ -390,6 +416,21 @@ macro_rules! forward_document_methods {
         fn traits(&$self) -> TextInputTraits {
             $inner.traits()
         }
+        fn set_composing_text(&mut $self, text: &str, cursor: Option<Range<usize>>) {
+            $inner.set_composing_text(text, cursor)
+        }
+        fn commit_text(&mut $self, text: &str) {
+            $inner.commit_text(text)
+        }
+        fn finish_composition(&mut $self) {
+            $inner.finish_composition()
+        }
+        fn cancel_composition(&mut $self) {
+            $inner.cancel_composition()
+        }
+        fn delete_surrounding(&mut $self, before: usize, after: usize) {
+            $inner.delete_surrounding(before, after)
+        }
         fn utf16_len(&$self, range: Range<usize>) -> usize {
             $inner.utf16_len(range)
         }
@@ -416,6 +457,9 @@ macro_rules! forward_all {
             }
             fn rect_for_range(&mut self, range: Range<usize>) -> Option<Rect> {
                 (**self).rect_for_range(range)
+            }
+            fn take_update(&mut self) -> Option<TextInputUpdate> {
+                (**self).take_update()
             }
             fn bounds(&mut self) -> Option<Rect> {
                 (**self).bounds()
