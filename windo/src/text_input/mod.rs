@@ -1,0 +1,27 @@
+//! Text input through a document that the application owns.
+//!
+//! winit's own IME interface is push-model: the system sends [`Ime`](winit_core::event::Ime)
+//! events and the application tells it about the caret through
+//! [`Window::request_ime_update`](winit_core::window::Window::request_ime_update). Here the
+//! application instead returns a [`TextInputClient`] from
+//! [`Handler::text_input`](crate::Handler::text_input), which the system reads and edits, and
+//! reports its own changes through [`WindowTextInputExt`].
+//!
+//! On backends with a push-model interface (X11, Wayland, and any backend that `windo` has no
+//! direct support for) [`App`](crate::App) translates between the two. The translation itself
+//! is available as plain functions ([`apply_ime_event`], [`ime_request_data`],
+//! [`action_for_key`], [`apply_key_event`]) for applications that would rather not use it.
+
+mod key;
+mod translate;
+pub(crate) mod window_ext;
+
+pub use key::{action_for_key, apply_key_event};
+pub use text_input_client::{self, TextInputClient, TextInputUpdate};
+pub use translate::{
+    apply_ime_event, cursor_area, hint_and_purpose, ime_request_data, surrounding_text,
+};
+pub use window_ext::WindowTextInputExt;
+
+#[cfg(test)]
+mod tests;

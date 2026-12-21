@@ -26,7 +26,6 @@ mod event_processor;
 pub mod ffi;
 mod ime;
 mod monitor;
-mod text_input;
 mod util;
 mod window;
 mod xdisplay;

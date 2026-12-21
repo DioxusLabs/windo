@@ -48,12 +48,12 @@ changelog entry.
 
 - Add the `text-input-client` crate with the `TextInputClient` trait: a text document that the
   system's text input reads and edits. It doesn't depend on Winit.
-- Add the `winit-text-input` crate, re-exported as `winit::text_input`, with `TextInputHandler`,
-  `WindowTextInputExt`, `TextInputApp` and `Plain`, for text input through a `TextInputClient`
-  instead of `WindowEvent::Ime` and `Window::request_ime_update`.
-- Add `winit::text_input::EventLoopExtTextInput::run_text_input_app()`, implemented on X11 and
-  Wayland through `EventLoop::run_text_input_app()` of `winit-x11` and `winit-wayland`. Other
-  backends go through `TextInputApp`.
+- Add the `windo` and `windo-core` crates: extensions to Winit that work with an unmodified
+  `winit-core`. `windo::Handler` extends `ApplicationHandler` and is run with `windo::run_app()`
+  or wrapped in `windo::App`. The first extension is `windo::text_input`: text input through a
+  `TextInputClient` instead of `WindowEvent::Ime` and `Window::request_ime_update()`.
+- On X11 and Wayland, add `ActiveEventLoop::request_ime_update()` to the backend crates, which
+  updates the input method of a window given its id.
 
 ### Fixed
 

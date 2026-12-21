@@ -183,7 +183,6 @@ impl Window {
                     monitors,
                     event_loop_awakener,
                     window_events_sink,
-                    text_input_requests: state.text_input_requests.clone(),
 
                     compositor,
 

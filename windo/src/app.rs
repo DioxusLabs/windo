@@ -1,24 +1,9 @@
-//! What a winit backend uses to support [`TextInputHandler`].
-//!
-//! Applications do not need anything from this module.
-//!
-//! A backend whose platform has a push-model input method interface (X11, Wayland) adds an
-//! entry point that takes a `Box<dyn TextInputHandler>`, wraps it in a [`Driver`] and runs that
-//! as an ordinary `ApplicationHandler`. The `Driver` applies the backend's own `Ime` events to
-//! the application's document and sends the document's state back through the backend's
-//! [`ImeBackend`] implementation. Requests made through
-//! [`WindowTextInputExt`](crate::WindowTextInputExt) reach the backend through the function it
-//! registered with [`register_window_dispatch`], which normally stores them in a [`Requests`]
-//! shared between the backend's windows and its event loop.
-//!
-//! A backend whose platform reads the document itself (Android, AppKit, UIKit, TSF) does not
-//! use [`Driver`]: its entry point keeps the `Box<dyn TextInputHandler>` and calls
-//! [`TextInputHandler::text_input`] from the platform's callbacks.
+//! The wrapper that runs a [`Handler`] as an ordinary `ApplicationHandler`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 use text_input_client::TextInputUpdate;
+use windo_core::Handler;
 use winit_core::application::ApplicationHandler;
 use winit_core::application::macos::ApplicationHandlerExtMacOS;
 use winit_core::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -27,13 +12,12 @@ use winit_core::window::{
     ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, ImeRequestError, WindowId,
 };
 
-use crate::TextInputHandler;
-use crate::translate::{apply_ime_event, ime_request_data};
-pub use crate::window_ext::register_window_dispatch;
+use crate::text_input::window_ext::{forget_requests, take_requests};
+use crate::text_input::{apply_ime_event, ime_request_data};
 
-/// A request made through [`WindowTextInputExt`](crate::WindowTextInputExt).
+/// A request made through [`WindowTextInputExt`](crate::text_input::WindowTextInputExt).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Request {
+pub(crate) enum Request {
     /// `start_text_input`.
     Start,
     /// `stop_text_input`.
@@ -42,9 +26,9 @@ pub enum Request {
     Changed(TextInputUpdate),
 }
 
-/// What the application asked for, for one window, since the [`Driver`] last looked.
+/// What the application asked for, for one window, since the [`App`] last looked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Pending {
+pub(crate) struct Pending {
     /// Show (`true`) or hide (`false`) the input method.
     pub(crate) active: Option<bool>,
     /// The document, its layout or its traits changed.
@@ -54,7 +38,7 @@ pub struct Pending {
 }
 
 impl Pending {
-    fn push(&mut self, request: &Request) {
+    pub(crate) fn push(&mut self, request: &Request) {
         match request {
             Request::Start => {
                 // Moving between fields: whatever the input method was composing is not ours.
@@ -70,42 +54,29 @@ impl Pending {
     }
 }
 
-/// The requests that are waiting for the current handler callback to return.
+/// `Window::request_ime_update` for the window with the given id.
 ///
-/// Clones share the same queue.
-#[derive(Clone, Debug, Default)]
-pub struct Requests(Arc<Mutex<HashMap<WindowId, Pending>>>);
-
-impl Requests {
-    /// Record a request for `window`.
-    pub fn push(&self, window: WindowId, request: &Request) {
-        self.0.lock().unwrap().entry(window).or_default().push(request);
+/// Backends that `windo` supports look the window up themselves. On any other backend the
+/// handler has to provide it.
+fn request_ime_update<H: Handler>(
+    handler: &H,
+    event_loop: &dyn ActiveEventLoop,
+    window: WindowId,
+    request: ImeRequest,
+) -> Result<(), ImeRequestError> {
+    #[cfg(x11_platform)]
+    if let Some(event_loop) = event_loop.cast_ref::<winit_x11::ActiveEventLoop>() {
+        return event_loop.request_ime_update(window, request);
     }
-
-    /// Take everything that was recorded.
-    pub fn take(&self) -> Vec<(WindowId, Pending)> {
-        self.0.lock().unwrap().drain().collect()
+    #[cfg(wayland_platform)]
+    if let Some(event_loop) = event_loop.cast_ref::<winit_wayland::ActiveEventLoop>() {
+        return event_loop.request_ime_update(window, request);
     }
-
-    /// Drop what was recorded for `window`.
-    pub fn forget(&self, window: WindowId) {
-        self.0.lock().unwrap().remove(&window);
+    let _ = event_loop;
+    match handler.window(window) {
+        Some(window) => window.request_ime_update(request),
+        None => Err(ImeRequestError::NotSupported),
     }
-}
-
-/// How a [`Driver`] reaches the input method.
-pub trait ImeBackend<H: ?Sized> {
-    /// The queue that [`WindowTextInputExt`](crate::WindowTextInputExt) requests arrive in.
-    fn requests(&self) -> &Requests;
-
-    /// `Window::request_ime_update` for the window with the given id.
-    fn request_ime_update(
-        &self,
-        handler: &H,
-        event_loop: &dyn ActiveEventLoop,
-        window: WindowId,
-        request: ImeRequest,
-    ) -> Result<(), ImeRequestError>;
 }
 
 #[derive(Debug, Default)]
@@ -118,21 +89,24 @@ struct WindowState {
     unsupported: bool,
 }
 
-/// Drives a [`TextInputHandler`] from `Ime` events.
+/// Runs a [`Handler`] on any winit backend, as an ordinary [`ApplicationHandler`].
 ///
-/// `Ime` events for a window with a [`text_input`](TextInputHandler::text_input) are applied to
-/// it and not passed on; everything else is passed through unchanged. After every callback the
-/// input method is told what changed in the document.
+/// Pass it to any of winit's ways of running an application: `EventLoop::run_app`,
+/// `run_app_on_demand` or `pump_app_events`. Prefer [`run_app`](crate::run_app) where that is
+/// enough, since it also covers backends that take the handler directly.
+///
+/// `Ime` events for a window with a [`text_input`](Handler::text_input) are applied to it and
+/// not passed on; everything else is passed through unchanged. After every callback the input
+/// method is told what changed in the document.
 #[derive(Debug)]
-pub struct Driver<H, B> {
+pub struct App<H> {
     handler: H,
-    backend: B,
     windows: HashMap<WindowId, WindowState>,
 }
 
-impl<H: TextInputHandler, B: ImeBackend<H>> Driver<H, B> {
-    pub fn new(handler: H, backend: B) -> Self {
-        Self { handler, backend, windows: HashMap::new() }
+impl<H: Handler> App<H> {
+    pub fn new(handler: H) -> Self {
+        Self { handler, windows: HashMap::new() }
     }
 
     pub fn handler(&self) -> &H {
@@ -149,7 +123,7 @@ impl<H: TextInputHandler, B: ImeBackend<H>> Driver<H, B> {
 
     /// Carry out what the application asked for through `WindowTextInputExt`.
     fn flush(&mut self, event_loop: &dyn ActiveEventLoop) {
-        for (id, pending) in self.backend.requests().take() {
+        for (id, pending) in take_requests() {
             self.sync(event_loop, id, pending);
         }
     }
@@ -168,12 +142,11 @@ impl<H: TextInputHandler, B: ImeBackend<H>> Driver<H, B> {
         };
         let (disable, request) = plan_requests(state.sent.as_ref(), pending.reset, data.as_ref());
         if disable {
-            let _ =
-                self.backend.request_ime_update(&self.handler, event_loop, id, ImeRequest::Disable);
+            let _ = request_ime_update(&self.handler, event_loop, id, ImeRequest::Disable);
             state.sent = None;
         }
         if let Some(request) = request {
-            match self.backend.request_ime_update(&self.handler, event_loop, id, request) {
+            match request_ime_update(&self.handler, event_loop, id, request) {
                 Ok(()) => state.sent = data,
                 Err(_) if state.sent.is_none() => state.unsupported = true,
                 Err(_) => {},
@@ -208,7 +181,7 @@ pub(crate) fn plan_requests(
     (disable, request)
 }
 
-impl<H: TextInputHandler, B: ImeBackend<H>> ApplicationHandler for Driver<H, B> {
+impl<H: Handler> ApplicationHandler for App<H> {
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
         self.handler.new_events(event_loop, cause);
         self.flush(event_loop);
@@ -251,7 +224,7 @@ impl<H: TextInputHandler, B: ImeBackend<H>> ApplicationHandler for Driver<H, B> 
             WindowEvent::Destroyed => {
                 self.handler.window_event(event_loop, window_id, event);
                 self.windows.remove(&window_id);
-                self.backend.requests().forget(window_id);
+                forget_requests(window_id);
             },
             event => self.handler.window_event(event_loop, window_id, event),
         }

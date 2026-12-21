@@ -1,0 +1,29 @@
+[package]
+description = "Extensions to winit that work with an unmodified `winit-core`"
+documentation = "https://docs.rs/windo"
+edition.workspace = true
+license.workspace = true
+name = "windo"
+repository.workspace = true
+rust-version.workspace = true
+version = "0.1.0"
+
+[features]
+default = ["x11", "wayland"]
+
+wayland = ["dep:winit-wayland"]
+x11 = ["dep:winit-x11"]
+
+[build-dependencies]
+cfg_aliases.workspace = true
+
+[dependencies]
+dpi.workspace = true
+text-input-client.workspace = true
+windo-core.workspace = true
+winit-core.workspace = true
+
+# Linux
+[target.'cfg(all(unix, not(any(target_os = "redox", target_family = "wasm", target_os = "android", target_vendor = "apple"))))'.dependencies]
+winit-wayland = { workspace = true, optional = true, default-features = false }
+winit-x11 = { workspace = true, optional = true }

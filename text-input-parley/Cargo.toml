@@ -19,4 +19,5 @@ bytemuck = "1"
 parley = { version = "0.14.0", features = ["bytemuck"] }
 softbuffer = "0.4.8"
 vello_cpu = "0.5.0"
+windo = { path = "../windo" }
 winit = { path = "../winit" }

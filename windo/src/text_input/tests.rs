@@ -7,8 +7,8 @@ use winit_core::event::Ime;
 use winit_core::keyboard::{Key, ModifiersState, NamedKey};
 use winit_core::window::{ImeHint, ImePurpose, ImeRequest, ImeSurroundingText};
 
-use crate::backend::plan_requests;
-use crate::*;
+use super::*;
+use crate::app::plan_requests;
 
 fn doc(text: &str, selection: Selection) -> SimpleDocument {
     let mut doc = SimpleDocument::new(text);
@@ -287,21 +287,21 @@ fn keys_map_to_actions() {
 fn requests_accumulate_per_window() {
     use winit_core::window::WindowId;
 
-    use crate::backend::{Request, Requests};
+    use super::window_ext::{forget_requests, push_request, take_requests};
+    use crate::app::Request;
 
-    let requests = Requests::default();
     let (a, b) = (WindowId::from_raw(1), WindowId::from_raw(2));
-    requests.push(a, &Request::Start);
-    requests.clone().push(a, &Request::Changed(TextInputUpdate::SelectionChanged));
-    requests.push(b, &Request::Stop);
-    requests.push(b, &Request::Changed(TextInputUpdate::Reset));
-    requests.forget(b);
+    push_request(a, &Request::Start);
+    push_request(a, &Request::Changed(TextInputUpdate::SelectionChanged));
+    push_request(b, &Request::Stop);
+    push_request(b, &Request::Changed(TextInputUpdate::Reset));
+    forget_requests(b);
 
-    let taken = requests.take();
+    let taken = take_requests();
     assert_eq!(taken.len(), 1);
     let (window, pending) = taken[0];
     assert_eq!(window, a);
     // Starting while the input method may be composing for another field discards its state.
     assert_eq!((pending.active, pending.changed, pending.reset), (Some(true), true, true));
-    assert!(requests.take().is_empty());
+    assert!(take_requests().is_empty());
 }

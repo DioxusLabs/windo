@@ -36,9 +36,10 @@ use winit_core::event_loop::{
     OwnedDisplayHandle as CoreOwnedDisplayHandle,
 };
 use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
-use winit_core::window::{Theme, Window as CoreWindow, WindowAttributes, WindowId};
-use winit_text_input::TextInputHandler;
-use winit_text_input::backend::{Driver, Requests as TextInputRequests};
+use winit_core::window::{
+    ImeRequest as CoreImeRequest, ImeRequestError, Theme, Window as CoreWindow, WindowAttributes,
+    WindowId,
+};
 use x11rb::connection::RequestConnection;
 use x11rb::errors::{ConnectError, ConnectionError, IdsExhausted, ReplyError};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -191,7 +192,6 @@ pub struct ActiveEventLoop {
     pub(crate) root: xproto::Window,
     pub(crate) ime: Option<RefCell<Ime>>,
     pub(crate) windows: RefCell<HashMap<WindowId, Weak<UnownedWindow>>>,
-    pub(crate) text_input_requests: TextInputRequests,
     pub(crate) redraw_sender: WakeSender<WindowId>,
     pub(crate) activation_sender: WakeSender<ActivationItem>,
     event_loop_proxy: CoreEventLoopProxy,
@@ -383,7 +383,6 @@ impl EventLoop {
             control_flow: Cell::new(ControlFlow::default()),
             exit: Cell::new(None),
             windows: Default::default(),
-            text_input_requests: Default::default(),
             ime_sender,
             xconn,
             wm_delete_window,
@@ -623,19 +622,6 @@ impl EventLoop {
     }
 }
 
-impl EventLoop {
-    /// Run the application with text input going through its
-    /// [`TextInputClient`](winit_text_input::TextInputClient).
-    ///
-    /// Otherwise the same as [`EventLoopProvider::run_app`].
-    pub fn run_text_input_app(self, app: Box<dyn TextInputHandler>) -> Result<(), EventLoopError> {
-        crate::text_input::register();
-        let requests = self.event_processor.target.text_input_requests.clone();
-        let app = Driver::new(app, crate::text_input::Backend(requests));
-        Box::new(self).run_app(Box::new(app))
-    }
-}
-
 impl EventLoopProvider for EventLoop {
     fn run_app(
         mut self: Box<Self>,
@@ -808,6 +794,19 @@ impl ActiveEventLoop {
 
     pub(crate) fn set_exit_code(&self, code: i32) {
         self.exit.set(Some(code))
+    }
+
+    /// [`Window::request_ime_update`](CoreWindow::request_ime_update) for the window with the
+    /// given id.
+    ///
+    /// Fails with [`ImeRequestError::NotSupported`] if this event loop has no such window.
+    pub fn request_ime_update(
+        &self,
+        window_id: WindowId,
+        request: CoreImeRequest,
+    ) -> Result<(), ImeRequestError> {
+        let window = self.windows.borrow().get(&window_id).and_then(Weak::upgrade);
+        window.ok_or(ImeRequestError::NotSupported)?.request_ime_update(request)
     }
 
     pub(crate) fn exit_code(&self) -> Option<i32> {

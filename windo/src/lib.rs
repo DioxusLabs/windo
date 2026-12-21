@@ -1,0 +1,73 @@
+//! Extensions to winit that work with an unmodified `winit-core`.
+//!
+//! An application implements [`Handler`], which extends winit's
+//! [`ApplicationHandler`](winit_core::application::ApplicationHandler) with methods that all
+//! have defaults, and runs it with [`run_app`]. An ordinary `ApplicationHandler` runs the same
+//! way as [`Plain(app)`](Plain). What is there to opt in to:
+//!
+//! - [`text_input`]: text input through a document that the application owns.
+//!
+//! `Box<dyn ApplicationHandler>` cannot be downcast and `winit-core` has no hook for a handler
+//! like this, so `windo` sits between the application and the backend instead:
+//!
+//! - Where winit's own events and requests are enough to implement an extension, [`App`] wraps the
+//!   `Handler` in an ordinary `ApplicationHandler`. This works on every backend and with every way
+//!   of running one (`run_app`, `run_app_on_demand`, `pump_app_events`). On the backends in this
+//!   repository `windo` uses what they expose beyond `winit-core`, such as updating the input
+//!   method of a window by id; on others it asks the handler ([`Handler::window`]).
+//! - Where the platform has to call the handler itself (for text input: AppKit, UIKit, Android,
+//!   TSF), the backend has its own entry point taking a `Box<dyn Handler>`, and [`run_app`] calls
+//!   it. No backend has one yet.
+//!
+//! ```no_run
+//! use windo::Handler;
+//! use windo::text_input::TextInputClient;
+//! use winit_core::application::ApplicationHandler;
+//! use winit_core::event::WindowEvent;
+//! use winit_core::event_loop::{ActiveEventLoop, EventLoopProvider};
+//! use winit_core::window::WindowId;
+//!
+//! struct MyApp {
+//!     // field: MyTextField,
+//! }
+//!
+//! impl ApplicationHandler for MyApp {
+//!     fn can_create_surfaces(&mut self, _event_loop: &dyn ActiveEventLoop) {}
+//!
+//!     fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+//! }
+//!
+//! impl Handler for MyApp {
+//!     fn text_input(&mut self, _window: WindowId) -> Option<&mut dyn TextInputClient> {
+//!         // Some(&mut self.field)
+//!         None
+//!     }
+//! }
+//!
+//! // With the `winit` crate: `windo::run_app(EventLoop::new()?.into_backend(), ...)`.
+//! fn run(event_loop: Box<dyn EventLoopProvider>) -> Result<(), Box<dyn std::error::Error>> {
+//!     windo::run_app(event_loop, Box::new(MyApp {}))?;
+//!     Ok(())
+//! }
+//! ```
+
+mod app;
+pub mod text_input;
+
+pub use app::App;
+pub use windo_core::{Handler, Plain};
+use winit_core::error::EventLoopError;
+use winit_core::event_loop::EventLoopProvider;
+
+/// Run the application on the event loop, like `EventLoopProvider::run_app`.
+///
+/// `event_loop` is what `winit::event_loop::EventLoop::into_backend` returns, or a backend's own
+/// event loop.
+pub fn run_app(
+    event_loop: Box<dyn EventLoopProvider>,
+    app: Box<dyn Handler>,
+) -> Result<(), EventLoopError> {
+    // A backend that takes the handler directly is tried here first, by downcasting
+    // `event_loop` to its type.
+    event_loop.run_app(Box::new(App::new(app)))
+}

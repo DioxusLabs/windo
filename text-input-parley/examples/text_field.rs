@@ -1,11 +1,12 @@
 //! A winit window with a Parley text field, edited only through `TextInputClient`.
 //!
-//! Keyboard, pointer and input method all go through the trait: `run_text_input_app` has the
-//! backend apply its input method events to the client and keep the input method informed
-//! (set `TEXT_FIELD_STOCK=1` to go through the `TextInputApp` wrapper that works on any
-//! backend instead), `apply_key_event` turns key
-//! presses into `TextAction`s, and the pointer uses `hit_test` and `set_selection`. Rendering
-//! reads the selection and composition geometry back through the trait as well.
+//! Keyboard, pointer and input method all go through the trait: `windo` applies the backend's
+//! input method events to the client and keeps the input method informed, `apply_key_event`
+//! turns key presses into `TextAction`s, and the pointer uses `hit_test` and `set_selection`.
+//! Rendering reads the selection and composition geometry back through the trait as well.
+//!
+//! Set `TEXT_FIELD_ON_DEMAND=1` to run through `windo::App` and `run_app_on_demand` instead of
+//! `windo::run_app`.
 //!
 //! ```sh
 //! cargo run --example text_field
@@ -26,14 +27,12 @@ use text_input_parley::PlainEditorClient;
 use vello_cpu::kurbo::{Affine, Rect};
 use vello_cpu::peniko::Color;
 use vello_cpu::{Glyph, Pixmap, RenderContext, Resources};
+use windo::text_input::{WindowTextInputExt, apply_key_event};
+use windo::{Handler, Plain};
 use winit::application::ApplicationHandler;
 use winit::event::{ButtonSource, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
-use winit::text_input::{
-    EventLoopExtTextInput, Plain, TextInputApp, TextInputHandler, WindowTextInputExt,
-    apply_key_event,
-};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Space around the text field, in logical pixels.
@@ -307,7 +306,7 @@ impl ApplicationHandler for App {
     }
 }
 
-impl TextInputHandler for App {
+impl Handler for App {
     fn text_input(&mut self, _: WindowId) -> Option<&mut dyn TextInputClient> {
         Some(&mut self.field)
     }
@@ -323,7 +322,7 @@ impl TextInputHandler for App {
         }
     }
 
-    // Only the `TextInputApp` wrapper needs this.
+    // Only used on backends that `windo` has no direct support for.
     fn window(&self, _: WindowId) -> Option<&dyn Window> {
         self.graphics.as_ref().map(|graphics| &*graphics.window)
     }
@@ -332,12 +331,13 @@ impl TextInputHandler for App {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // An application without text input runs the same way, as `Plain(app)`.
     let _ = Plain::<App>;
-    let event_loop = EventLoop::new()?;
-    if std::env::var_os("TEXT_FIELD_STOCK").is_some() {
-        // What `run_text_input_app` falls back to on a backend without text input support.
-        event_loop.run_app(Box::new(TextInputApp::new(App::new())))?;
+    let mut event_loop = EventLoop::new()?;
+    if std::env::var_os("TEXT_FIELD_ON_DEMAND").is_some() {
+        // `windo::App` is an ordinary `ApplicationHandler`.
+        let mut app = windo::App::new(App::new());
+        event_loop.run_on_demand_ext().expect("not supported here").run_app_on_demand(&mut app)?;
     } else {
-        event_loop.run_text_input_app(Box::new(App::new()))?;
+        windo::run_app(event_loop.into_backend(), Box::new(App::new()))?;
     }
     Ok(())
 }

@@ -20,7 +20,7 @@ use crate::{NonNull, c_void};
 
 #[derive(Debug)]
 pub struct Dialog {
-    pub(crate) common: WindowCommon,
+    common: WindowCommon,
 }
 
 impl Dialog {
@@ -97,7 +97,6 @@ impl Dialog {
                     monitors,
                     event_loop_awakener,
                     window_events_sink,
-                    text_input_requests: state.text_input_requests.clone(),
                     xdg_activation,
                     attention_requested: Arc::new(AtomicBool::new(false)),
                     compositor: state.compositor_state.clone(),
