@@ -43,3 +43,7 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
+
+### Fixed
+
+- On X11, fix `Ime::Preedit` not being sent with input methods that update the preedit without starting it first, such as Fcitx5.
