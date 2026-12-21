@@ -19,10 +19,10 @@ percent-encoding.workspace = true
 rwh_06.workspace = true
 serde = { workspace = true, optional = true }
 smol_str.workspace = true
-tracing.workspace = true
-winit-common = { workspace = true, features = ["positioner"] }
 text-input-client.workspace = true
+tracing.workspace = true
 windo-core.workspace = true
+winit-common = { workspace = true, features = ["positioner"] }
 winit-core.workspace = true
 
 # Platform-specific
