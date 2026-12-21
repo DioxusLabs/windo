@@ -1,0 +1,22 @@
+# Not part of the winit workspace: this adapter is meant to move to Parley, and its dependencies
+# have their own MSRV.
+[workspace]
+
+[package]
+description = "`TextInputClient` for Parley's `PlainEditor`, with a winit example"
+edition = "2024"
+license = "Apache-2.0"
+name = "text-input-parley"
+publish = false
+version = "0.1.0"
+
+[dependencies]
+parley = "0.14.0"
+text-input-client = { path = "../text-input-client" }
+
+[dev-dependencies]
+bytemuck = "1"
+parley = { version = "0.14.0", features = ["bytemuck"] }
+softbuffer = "0.4.8"
+vello_cpu = "0.5.0"
+winit = { path = "../winit" }
