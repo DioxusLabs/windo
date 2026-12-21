@@ -26,6 +26,7 @@ use sctk::shm::slot::SlotPool;
 use sctk::shm::{Shm, ShmHandler};
 use sctk::subcompositor::SubcompositorState;
 use winit_core::error::OsError;
+use winit_text_input::backend::Requests as TextInputRequests;
 
 use crate::WindowId;
 use crate::data_transfer::DataTransferState;
@@ -76,6 +77,9 @@ pub struct WinitState {
 
     /// The events that were generated directly from the window.
     pub window_events_sink: Arc<Mutex<EventSink>>,
+
+    /// Requests made through `winit_text_input::WindowTextInputExt`.
+    pub text_input_requests: TextInputRequests,
 
     /// The update for the `windows` coming from the compositor.
     pub window_compositor_updates: Vec<WindowCompositorUpdate>,
@@ -224,6 +228,7 @@ impl WinitState {
             window_requests: Default::default(),
             window_compositor_updates: Vec::new(),
             window_events_sink: Default::default(),
+            text_input_requests: Default::default(),
             viewporter_state,
             data_device_manager_state,
             primary_selection_manager_state,

@@ -26,7 +26,7 @@ use crate::window::{Handles, finish_window_setup};
 
 #[derive(Debug)]
 pub struct Popup {
-    common: WindowCommon,
+    pub(crate) common: WindowCommon,
 }
 
 impl Popup {
@@ -215,6 +215,7 @@ impl Popup {
                     monitors,
                     event_loop_awakener,
                     window_events_sink,
+                    text_input_requests: state.text_input_requests.clone(),
 
                     xdg_activation,
                     attention_requested: Arc::new(AtomicBool::new(false)),

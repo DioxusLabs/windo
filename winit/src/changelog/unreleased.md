@@ -44,6 +44,17 @@ changelog entry.
 
 ## Unreleased
 
+### Added
+
+- Add the `text-input-client` crate with the `TextInputClient` trait: a text document that the
+  system's text input reads and edits. It doesn't depend on Winit.
+- Add the `winit-text-input` crate, re-exported as `winit::text_input`, with `TextInputHandler`,
+  `WindowTextInputExt`, `TextInputApp` and `Plain`, for text input through a `TextInputClient`
+  instead of `WindowEvent::Ime` and `Window::request_ime_update`.
+- Add `winit::text_input::EventLoopExtTextInput::run_text_input_app()`, implemented on X11 and
+  Wayland through `EventLoop::run_text_input_app()` of `winit-x11` and `winit-wayland`. Other
+  backends go through `TextInputApp`.
+
 ### Fixed
 
 - On X11, fix `Ime::Preedit` not being sent with input methods that update the preedit without starting it first, such as Fcitx5.

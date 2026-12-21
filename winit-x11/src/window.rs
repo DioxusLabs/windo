@@ -24,6 +24,7 @@ use winit_core::window::{
     ResizeDirection, Theme, UserAttentionType, Window as CoreWindow, WindowAttributes,
     WindowButtons, WindowId, WindowLevel,
 };
+use winit_text_input::backend::Requests as TextInputRequests;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::shape::{ConnectionExt as ShapeExt, SK, SO};
@@ -445,6 +446,7 @@ pub struct UnownedWindow {
     #[allow(clippy::mutex_atomic)]
     cursor_visible: Mutex<bool>,
     ime_sender: Mutex<ImeSender>,
+    pub(crate) text_input_requests: TextInputRequests,
     pub shared_state: Mutex<SharedState>,
     redraw_sender: WakeSender<WindowId>,
     activation_sender: WakeSender<ActivationItem>,
@@ -671,6 +673,7 @@ impl UnownedWindow {
             cursor_grabbed_mode: Mutex::new(CursorGrabMode::None),
             cursor_visible: Mutex::new(true),
             ime_sender: Mutex::new(event_loop.ime_sender.clone()),
+            text_input_requests: event_loop.text_input_requests.clone(),
             shared_state: SharedState::new(guessed_monitor, &window_attrs),
             redraw_sender: event_loop.redraw_sender.clone(),
             activation_sender: event_loop.activation_sender.clone(),

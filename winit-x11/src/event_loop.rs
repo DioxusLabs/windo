@@ -37,6 +37,8 @@ use winit_core::event_loop::{
 };
 use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
 use winit_core::window::{Theme, Window as CoreWindow, WindowAttributes, WindowId};
+use winit_text_input::TextInputHandler;
+use winit_text_input::backend::{Driver, Requests as TextInputRequests};
 use x11rb::connection::RequestConnection;
 use x11rb::errors::{ConnectError, ConnectionError, IdsExhausted, ReplyError};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -189,6 +191,7 @@ pub struct ActiveEventLoop {
     pub(crate) root: xproto::Window,
     pub(crate) ime: Option<RefCell<Ime>>,
     pub(crate) windows: RefCell<HashMap<WindowId, Weak<UnownedWindow>>>,
+    pub(crate) text_input_requests: TextInputRequests,
     pub(crate) redraw_sender: WakeSender<WindowId>,
     pub(crate) activation_sender: WakeSender<ActivationItem>,
     event_loop_proxy: CoreEventLoopProxy,
@@ -380,6 +383,7 @@ impl EventLoop {
             control_flow: Cell::new(ControlFlow::default()),
             exit: Cell::new(None),
             windows: Default::default(),
+            text_input_requests: Default::default(),
             ime_sender,
             xconn,
             wm_delete_window,
@@ -616,6 +620,19 @@ impl EventLoop {
 
     fn exit_code(&self) -> Option<i32> {
         self.event_processor.target.exit_code()
+    }
+}
+
+impl EventLoop {
+    /// Run the application with text input going through its
+    /// [`TextInputClient`](winit_text_input::TextInputClient).
+    ///
+    /// Otherwise the same as [`EventLoopProvider::run_app`].
+    pub fn run_text_input_app(self, app: Box<dyn TextInputHandler>) -> Result<(), EventLoopError> {
+        crate::text_input::register();
+        let requests = self.event_processor.target.text_input_requests.clone();
+        let app = Driver::new(app, crate::text_input::Backend(requests));
+        Box::new(self).run_app(Box::new(app))
     }
 }
 

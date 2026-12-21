@@ -45,6 +45,7 @@ mod output;
 mod popup;
 mod seat;
 mod state;
+mod text_input;
 mod types;
 mod window;
 

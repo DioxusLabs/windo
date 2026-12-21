@@ -36,6 +36,8 @@ use winit_core::event_loop::{
 };
 use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
 use winit_core::window::{Theme, WindowType};
+use winit_text_input::TextInputHandler;
+use winit_text_input::backend::Driver;
 
 use crate::types::cursor::WaylandCustomCursor;
 
@@ -531,6 +533,19 @@ impl EventLoop {
 
     fn exit_code(&self) -> Option<i32> {
         self.active_event_loop.exit_code()
+    }
+}
+
+impl EventLoop {
+    /// Run the application with text input going through its
+    /// [`TextInputClient`](winit_text_input::TextInputClient).
+    ///
+    /// Otherwise the same as [`EventLoopProvider::run_app`].
+    pub fn run_text_input_app(self, app: Box<dyn TextInputHandler>) -> Result<(), EventLoopError> {
+        crate::text_input::register();
+        let requests = self.active_event_loop.state.borrow().text_input_requests.clone();
+        let app = Driver::new(app, crate::text_input::Backend(requests));
+        Box::new(self).run_app(Box::new(app))
     }
 }
 

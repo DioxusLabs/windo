@@ -10,6 +10,7 @@ use winit_core::error::RequestError;
 use winit_core::event::WindowEvent;
 use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
 use winit_core::window::{UserAttentionType, WindowId};
+use winit_text_input::backend::Requests as TextInputRequests;
 
 use super::super::event_loop::sink::EventSink;
 use super::super::output::MonitorHandle;
@@ -32,6 +33,9 @@ pub struct Handles {
 
     /// The event sink to deliver synthetic events.
     pub(crate) window_events_sink: Arc<Mutex<EventSink>>,
+
+    /// Requests made through `winit_text_input::WindowTextInputExt`.
+    pub(crate) text_input_requests: TextInputRequests,
 
     /// Xdg activation to request user attention.
     pub(crate) xdg_activation: Option<XdgActivationV1>,

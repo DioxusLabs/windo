@@ -311,3 +311,4 @@ mod os_error;
 mod platform_impl;
 
 pub mod platform;
+pub mod text_input;
