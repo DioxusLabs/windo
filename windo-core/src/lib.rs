@@ -40,6 +40,10 @@ pub trait Handler: ApplicationHandler {
     /// [`KeyboardState::occluded`] changes: on rotation, or when the keyboard grows a
     /// suggestion bar or is undocked.
     ///
+    /// A keyboard that is visible with no [`KeyboardState::occluded`] is shown without
+    /// covering the window in a way the application should scroll or pad for. That is how a
+    /// floating (undocked) keyboard is reported, whose position the platform does not give.
+    ///
     /// [`KeyboardState::occluded`] is in the window's surface coordinates, in physical pixels.
     /// An application that scrolls its document out from under the keyboard reports that as
     /// [`TextInputUpdate::LayoutChanged`], as for any other scroll.

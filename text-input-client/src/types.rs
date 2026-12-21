@@ -337,9 +337,14 @@ impl fmt::Debug for UpdateSink {
 pub struct KeyboardState {
     /// Whether the keyboard is on screen.
     pub visible: bool,
-    /// The part of the window that the keyboard covers, in the space the document reports
-    /// its geometry in. `None` if it covers none of it, which a floating or undocked keyboard
-    /// can do while visible.
+    /// The part of the window that the keyboard covers and that the application should scroll
+    /// or pad its content out of, in the space the document reports its geometry in.
+    ///
+    /// `None` while [`visible`](Self::visible) means that the keyboard is shown but there is
+    /// no such part: it is outside the window, or it is a floating (undocked) keyboard, such
+    /// as the floating keyboard of an iPad, which the user can move and whose position the
+    /// platform does not report. A floating keyboard is not told apart from a docked one in
+    /// any other way.
     pub occluded: Option<Rect>,
 }
 
