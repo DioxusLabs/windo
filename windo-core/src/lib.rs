@@ -1,14 +1,15 @@
 //! The extension of winit's `ApplicationHandler` that `windo` runs.
 //!
-//! This crate only holds the [`Handler`] trait, so that winit backends can accept one without
-//! depending on `windo`, which depends on them. Applications use it through `windo`.
+//! This crate only holds the [`Handler`] and [`Window`] traits, so that winit backends can accept
+//! the one and implement the other without depending on `windo`, which depends on them.
+//! Applications use them through `windo`.
 
-use text_input_client::{KeyboardRequest, KeyboardState, TextInputClient};
+use text_input_client::{KeyboardState, TextInputClient, TextInputUpdate};
 use winit_core::application::ApplicationHandler;
 use winit_core::application::macos::ApplicationHandlerExtMacOS;
 use winit_core::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit_core::event_loop::ActiveEventLoop;
-use winit_core::window::{Window, WindowId};
+use winit_core::window::{Window as WinitWindow, WindowId};
 
 /// An [`ApplicationHandler`] with the functionality that winit's own trait has no place for.
 ///
@@ -22,29 +23,12 @@ pub trait Handler: ApplicationHandler {
     /// field has focus.
     ///
     /// The system reads and edits it between handler callbacks, always on the event loop's
-    /// thread, and learns of changes made by the application from
-    /// [`TextInputClient::take_update`], which it calls after every handler callback. When
-    /// focus moves to another text field, so that this returns a different document, that
-    /// document reports [`TextInputUpdate::Reset`](text_input_client::TextInputUpdate::Reset).
+    /// thread. It is told of changes to the document through
+    /// [`Window::send_ime_update`]. When focus moves to another text field, so that this
+    /// returns a different document, report [`TextInputUpdate::Reset`].
     ///
     /// Geometry it reports must be in the window's surface coordinates, in physical pixels.
     fn text_input(&mut self, window: WindowId) -> Option<&mut dyn TextInputClient> {
-        let _ = window;
-        None
-    }
-
-    /// What the application asks of the on-screen keyboard of `window`, if anything.
-    ///
-    /// The keyboard is shown when [`text_input`](Self::text_input) starts returning a document
-    /// and hidden when it stops, so most applications need not implement this. It is for
-    /// dismissing the keyboard while the document keeps focus ([`KeyboardRequest::Hide`]) and
-    /// for bringing it back ([`KeyboardRequest::Show`]), for example when the user taps the
-    /// field after closing the keyboard: the system does not show it again by itself.
-    ///
-    /// This is called after every handler callback until it returns `None`, so record a
-    /// request where it arises and return each one once. Requests are no-ops where there is
-    /// no on-screen keyboard to control.
-    fn take_keyboard_request(&mut self, window: WindowId) -> Option<KeyboardRequest> {
         let _ = window;
         None
     }
@@ -58,8 +42,7 @@ pub trait Handler: ApplicationHandler {
     ///
     /// [`KeyboardState::occluded`] is in the window's surface coordinates, in physical pixels.
     /// An application that scrolls its document out from under the keyboard reports that as
-    /// [`TextInputUpdate::LayoutChanged`](text_input_client::TextInputUpdate::LayoutChanged),
-    /// as for any other scroll.
+    /// [`TextInputUpdate::LayoutChanged`], as for any other scroll.
     ///
     /// Only backends that know about the keyboard call this.
     fn keyboard_visibility_changed(
@@ -74,13 +57,54 @@ pub trait Handler: ApplicationHandler {
     /// The window with the given id.
     ///
     /// The application owns its windows, and winit offers no way to look one up, so this is
-    /// how `windo` makes requests of a window. An application that returns a
-    /// [`text_input`](Self::text_input) has to implement it: without the window the input
-    /// method cannot be enabled.
+    /// how `windo` reaches a window on the backends that have no text input of their own. An
+    /// application that returns a [`text_input`](Self::text_input) has to implement it:
+    /// without the window the input method cannot be enabled.
     fn window(&self, window: WindowId) -> Option<&dyn Window> {
         let _ = window;
         None
     }
+}
+
+/// A winit [`Window`](WinitWindow) with the functionality that winit's own trait has no place
+/// for.
+///
+/// `windo` creates these. The methods can be called at any time, from any thread and from
+/// inside a handler callback: they only record what was asked, and the system acts on it once
+/// the handler callback that is running, if any, has returned.
+pub trait Window: WinitWindow {
+    /// Show the on-screen keyboard for the document that has focus.
+    ///
+    /// The keyboard is shown when [`Handler::text_input`] starts returning a document and
+    /// hidden when it stops, so most applications need not call this. It is for bringing the
+    /// keyboard back after [`hide_keyboard`](Self::hide_keyboard) or after the user closed
+    /// it, for example when the user taps the field: the system does not show it again by
+    /// itself. Without a focused document, and where there is no on-screen keyboard to
+    /// control, this does nothing.
+    fn show_keyboard(&self);
+
+    /// Dismiss the on-screen keyboard while the document keeps focus and stays the target of
+    /// text input.
+    fn hide_keyboard(&self);
+
+    /// Tell the system that the document returned by [`Handler::text_input`] for this window
+    /// changed.
+    ///
+    /// Every change is to be reported, whoever made it; the system drops the reports of its
+    /// own edits. A document usually does this by itself, through a
+    /// [`text_input_client::UpdateSink`] that ends here.
+    ///
+    /// This is not winit's [`request_ime_update`](WinitWindow::request_ime_update), which
+    /// carries the state itself (the text around the caret, the caret's rectangle, the
+    /// purpose) and enables or disables the input method. This only says what changed: the
+    /// system reads the new state from the document, and the input method is on for as long
+    /// as [`Handler::text_input`] returns one.
+    ///
+    /// `request_ime_update` must not be called while [`Handler::text_input`] returns a
+    /// document for this window: it would overwrite what the system knows of the document.
+    /// On backends without text input of their own `windo` calls it for the application, and
+    /// a call by the application is ignored for that time.
+    fn send_ime_update(&self, update: TextInputUpdate);
 }
 
 /// An ordinary [`ApplicationHandler`] as a [`Handler`] that uses none of the extensions.
@@ -148,10 +172,6 @@ macro_rules! forward_handler {
                 (**self).text_input(window)
             }
 
-            fn take_keyboard_request(&mut self, window: WindowId) -> Option<KeyboardRequest> {
-                (**self).take_keyboard_request(window)
-            }
-
             fn keyboard_visibility_changed(
                 &mut self,
                 event_loop: &dyn ActiveEventLoop,
@@ -170,3 +190,15 @@ macro_rules! forward_handler {
 
 forward_handler!(Box<H>);
 forward_handler!(&mut H);
+
+impl rwh_06::HasDisplayHandle for dyn Window + '_ {
+    fn display_handle(&self) -> Result<rwh_06::DisplayHandle<'_>, rwh_06::HandleError> {
+        self.rwh_06_display_handle().display_handle()
+    }
+}
+
+impl rwh_06::HasWindowHandle for dyn Window + '_ {
+    fn window_handle(&self) -> Result<rwh_06::WindowHandle<'_>, rwh_06::HandleError> {
+        self.rwh_06_window_handle().window_handle()
+    }
+}

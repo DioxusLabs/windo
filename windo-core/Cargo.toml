@@ -9,5 +9,6 @@ rust-version.workspace = true
 version = "0.1.0"
 
 [dependencies]
+rwh_06.workspace = true
 text-input-client.workspace = true
 winit-core.workspace = true

@@ -1,5 +1,7 @@
 use core::ops::Range;
 use std::collections::VecDeque;
+use std::fmt;
+use std::sync::Arc;
 
 use crate::Rect;
 
@@ -228,8 +230,7 @@ impl Default for TextInputTraits {
 }
 
 /// A change to the state that the system reads through
-/// [`TextInputClient`](crate::TextInputClient), as handed out by
-/// [`TextInputClient::take_update`](crate::TextInputClient::take_update).
+/// [`TextInputClient`](crate::TextInputClient), as reported to the system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextInputUpdate {
@@ -252,8 +253,8 @@ pub enum TextInputUpdate {
     Reset,
 }
 
-/// The changes a [`TextInputClient`](crate::TextInputClient) has not handed out yet, for
-/// implementing [`take_update`](crate::TextInputClient::take_update).
+/// The changes reported for a document that the system has not acted on yet. A window keeps
+/// one, and an [`UpdateSink`] typically ends in it.
 ///
 /// It stays small without being drained: a change that says nothing new is dropped, a
 /// [`Reset`](TextInputUpdate::Reset) replaces everything before it, and so does reaching
@@ -294,19 +295,40 @@ impl UpdateQueue {
     }
 }
 
-/// What the application asks of the on-screen keyboard.
+/// Where a document reports its changes: a function that hands them to the system.
 ///
-/// The keyboard is shown when a document gets focus and hidden when it loses it, without any
-/// request. These are for changing that while the document keeps focus.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyboardRequest {
-    /// Show the keyboard, for example when the user taps the focused field after dismissing
-    /// it. Ignored while no document has focus.
-    Show,
-    /// Dismiss the keyboard. The document keeps focus and, where the platform allows it,
-    /// still receives text from a hardware keyboard.
-    Hide,
+/// A document reports every change, whoever made it: a replacement as
+/// [`TextChanged`](TextInputUpdate::TextChanged), a moved caret as
+/// [`SelectionChanged`](TextInputUpdate::SelectionChanged), and so on. The system drops the
+/// reports of the changes it made itself.
+///
+/// The function is called while the document is being changed, so it must only record the
+/// change. An empty sink drops what it is sent.
+#[derive(Clone, Default)]
+pub struct UpdateSink(Option<Arc<dyn Fn(TextInputUpdate) + Send + Sync>>);
+
+impl UpdateSink {
+    pub fn new(report: impl Fn(TextInputUpdate) + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(report)))
+    }
+
+    /// A sink that drops what it is sent.
+    pub const fn none() -> Self {
+        Self(None)
+    }
+
+    /// Report a change.
+    pub fn send(&self, update: TextInputUpdate) {
+        if let Some(report) = &self.0 {
+            report(update);
+        }
+    }
+}
+
+impl fmt::Debug for UpdateSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() { "UpdateSink(..)" } else { "UpdateSink(None)" })
+    }
 }
 
 /// The state of the on-screen keyboard of a window.

@@ -1,9 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::{
-    Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputTraits, TextInputUpdate,
-};
+use crate::{Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputTraits};
 
 /// How many bytes the default UTF-16 conversions read per [`TextInputClient::text`] call.
 const SCAN_CHUNK: usize = 256;
@@ -38,9 +36,11 @@ const SCAN_CHUNK: usize = 256;
 ///
 /// # Notifications
 ///
-/// The system learns of changes by polling [`take_update`](Self::take_update). An
-/// implementation records every change to what this trait exposes there, including those made
-/// other than through the trait. Platform adapters drop the changes they made themselves.
+/// The system does not watch the document: it is told of every change to what this trait
+/// exposes with a [`TextInputUpdate`](crate::TextInputUpdate), including changes made other than through the trait.
+/// An implementation typically reports them to an [`UpdateSink`](crate::UpdateSink) that the
+/// application connects to its window. Platform adapters drop the reports of the changes they
+/// made themselves.
 pub trait TextInputClient {
     // --- Document ---
 
@@ -230,25 +230,6 @@ pub trait TextInputClient {
             self.replace(keep.start - before..keep.start, "");
         }
         self.end_batch();
-    }
-
-    // --- Changes ---
-
-    /// The next change to what this client reports that has not been handed out yet, oldest
-    /// first, or `None` when there is none.
-    ///
-    /// This is how the system learns of changes: it calls this until it returns `None` whenever
-    /// the application has had the chance to change something. An implementation records every
-    /// change, whoever made it: [`replace`](Self::replace) records a
-    /// [`TextChanged`](TextInputUpdate::TextChanged), [`set_selection`](Self::set_selection) a
-    /// [`SelectionChanged`](TextInputUpdate::SelectionChanged), and so on.
-    /// [`UpdateQueue`](crate::UpdateQueue) holds them. A platform adapter that edits the
-    /// document itself takes and drops the changes it caused before returning.
-    ///
-    /// The default reports nothing, which suits a client that the system only reads right
-    /// after it was told about a change in some other way.
-    fn take_update(&mut self) -> Option<TextInputUpdate> {
-        None
     }
 
     // --- UTF-16 conversion ---
@@ -457,9 +438,6 @@ macro_rules! forward_all {
             }
             fn rect_for_range(&mut self, range: Range<usize>) -> Option<Rect> {
                 (**self).rect_for_range(range)
-            }
-            fn take_update(&mut self) -> Option<TextInputUpdate> {
-                (**self).take_update()
             }
             fn bounds(&mut self) -> Option<Rect> {
                 (**self).bounds()

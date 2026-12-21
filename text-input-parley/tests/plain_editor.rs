@@ -1,7 +1,9 @@
+use std::sync::{Arc, Mutex};
+
 use parley::{FontContext, LayoutContext, PlainEditor};
 use text_input_client::{
     Movement, Point, Selection, TextAction, TextInputClient, TextInputClientExt, TextInputUpdate,
-    WindowSpace,
+    UpdateSink, WindowSpace,
 };
 use text_input_parley::PlainEditorClient;
 
@@ -249,17 +251,29 @@ fn borrowed_form() {
     assert!(!editor.is_composing());
 }
 
-fn updates(client: &mut Client) -> Vec<TextInputUpdate> {
-    std::iter::from_fn(|| client.take_update()).collect()
+type Record = Arc<Mutex<Vec<TextInputUpdate>>>;
+
+/// Report the client's changes to a record.
+fn record(client: &mut Client) -> Record {
+    let record = Record::default();
+    client.set_update_sink(UpdateSink::new({
+        let record = record.clone();
+        move |update| record.lock().unwrap().push(update)
+    }));
+    record
+}
+
+fn updates(record: &Record) -> Vec<TextInputUpdate> {
+    std::mem::take(&mut *record.lock().unwrap())
 }
 
 #[test]
-fn changes_are_recorded() {
+fn changes_are_reported() {
     let mut c = client("日本語");
-    updates(&mut c);
+    let record = record(&mut c);
 
     c.replace(3..6, "é");
-    assert_eq!(updates(&mut c), [TextInputUpdate::TextChanged { range: 3..6, new_len: 2 }]);
+    assert_eq!(updates(&record), [TextInputUpdate::TextChanged { range: 3..6, new_len: 2 }]);
 
     // Actions are one change each, with the range that the editor chose.
     c.set_selection(Selection::caret(5));
@@ -268,7 +282,7 @@ fn changes_are_recorded() {
     c.set_selection(Selection::new(0, 3));
     assert!(c.perform_action(TextAction::InsertLineBreak));
     assert!(c.perform_action(TextAction::SelectAll));
-    assert_eq!(updates(&mut c), [
+    assert_eq!(updates(&record), [
         TextInputUpdate::SelectionChanged,
         TextInputUpdate::TextChanged { range: 3..5, new_len: 0 },
         TextInputUpdate::TextChanged { range: 3..6, new_len: 0 },
@@ -279,5 +293,5 @@ fn changes_are_recorded() {
     assert_eq!(c.text(0..c.len()), "\n");
 
     c.notify(TextInputUpdate::LayoutChanged);
-    assert_eq!(updates(&mut c), [TextInputUpdate::LayoutChanged]);
+    assert_eq!(updates(&record), [TextInputUpdate::LayoutChanged]);
 }

@@ -10,6 +10,7 @@ version = "0.1.0"
 
 [dependencies]
 dpi.workspace = true
+rwh_06.workspace = true
 text-input-client.workspace = true
 windo-core.workspace = true
 winit-core.workspace = true

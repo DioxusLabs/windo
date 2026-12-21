@@ -2,28 +2,37 @@
 
 use std::collections::HashMap;
 
-use text_input_client::{KeyboardRequest, TextInputUpdate};
+use text_input_client::TextInputUpdate;
 use windo_core::Handler;
 use winit_core::application::ApplicationHandler;
 use winit_core::application::macos::ApplicationHandlerExtMacOS;
 use winit_core::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit_core::event_loop::ActiveEventLoop;
 use winit_core::window::{
-    ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, ImeRequestError, WindowId,
+    ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, ImeRequestError,
+    Window as WinitWindow, WindowId,
 };
 
 use crate::text_input::{apply_ime_event, ime_request_data};
+use crate::window::WindowAdapter;
 
-/// `Window::request_ime_update` for the window with the given id.
+/// The window with the given id, if it is one that records what it is asked.
 ///
 /// The application owns its windows, so the handler has to provide it.
+fn adapter<H: Handler>(handler: &H, window: WindowId) -> Option<&WindowAdapter> {
+    let window: &dyn WinitWindow = handler.window(window)?;
+    window.cast_ref()
+}
+
+/// `Window::request_ime_update` for the window with the given id.
 fn request_ime_update<H: Handler>(
     handler: &H,
     window: WindowId,
     request: ImeRequest,
 ) -> Result<(), ImeRequestError> {
-    match handler.window(window) {
-        Some(window) => window.request_ime_update(request),
+    match adapter(handler, window) {
+        // Not through the adapter, which ignores the application's requests.
+        Some(window) => window.inner().request_ime_update(request),
         None => Err(ImeRequestError::NotSupported),
     }
 }
@@ -49,17 +58,19 @@ const IME_IS_KEYBOARD: bool = cfg!(any(target_os = "android", target_os = "ios")
 /// `run_app_on_demand` or `pump_app_events`. Prefer [`run_app`](crate::run_app) where that is
 /// enough, since it also covers backends that take the handler directly.
 ///
-/// The handler has to implement [`Handler::window`] for the input method to be enabled.
+/// For the input method to be enabled, the handler has to implement [`Handler::window`] and
+/// the window has to come from [`create_window`](crate::create_window).
 ///
 /// `Ime` events for a window with a [`text_input`](Handler::text_input) are applied to it and
-/// not passed on; everything else is passed through unchanged. After every callback the
-/// document is asked what changed
-/// ([`TextInputClient::take_update`](text_input_client::TextInputClient::take_update)) and the
-/// input method is told.
+/// not passed on; everything else is passed through unchanged. After every callback the input
+/// method is told what the window heard through
+/// [`Window::send_ime_update`](crate::Window::send_ime_update) in the meantime.
 ///
 /// winit has no interface to the on-screen keyboard other than enabling the input method. So
-/// [`Handler::take_keyboard_request`] disables and enables the input method on Android and iOS
-/// and does nothing elsewhere, and [`Handler::keyboard_visibility_changed`] is never called.
+/// [`Window::hide_keyboard`](crate::Window::hide_keyboard) and
+/// [`show_keyboard`](crate::Window::show_keyboard) disable and enable the input method on
+/// Android and iOS and do nothing elsewhere, and [`Handler::keyboard_visibility_changed`] is
+/// never called.
 #[derive(Debug)]
 pub struct App<H> {
     handler: H,
@@ -83,22 +94,31 @@ impl<H: Handler> App<H> {
         self.handler
     }
 
+    /// Take what the window was told changed in its document: whether anything did, and
+    /// whether the document was reset.
+    fn take_updates(&self, id: WindowId) -> (bool, bool) {
+        let (mut changed, mut reset) = (false, false);
+        if let Some(window) = adapter(&self.handler, id) {
+            let mut pending = window.pending();
+            while let Some(update) = pending.updates.pop() {
+                changed = true;
+                reset |= matches!(update, TextInputUpdate::Reset);
+            }
+        }
+        (changed, reset)
+    }
+
     /// Tell the input method of every window what the application changed.
     fn flush(&mut self) {
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
         for id in windows {
-            let mut changed = false;
-            let mut reset = false;
-            if let Some(client) = self.handler.text_input(id) {
-                while let Some(update) = client.take_update() {
-                    changed = true;
-                    reset |= matches!(update, TextInputUpdate::Reset);
-                }
-            }
-            while let Some(request) = self.handler.take_keyboard_request(id) {
-                if IME_IS_KEYBOARD && let Some(state) = self.windows.get_mut(&id) {
-                    state.keyboard_hidden = request == KeyboardRequest::Hide;
-                }
+            let (changed, reset) = self.take_updates(id);
+            let keyboard = adapter(&self.handler, id).and_then(|w| w.pending().keyboard.take());
+            if IME_IS_KEYBOARD
+                && let Some(shown) = keyboard
+                && let Some(state) = self.windows.get_mut(&id)
+            {
+                state.keyboard_hidden = !shown;
             }
             self.sync(id, changed, reset);
         }
@@ -138,6 +158,9 @@ impl<H: Handler> App<H> {
                 Err(_) if state.sent.is_none() => state.unsupported = true,
                 Err(_) => {},
             }
+        }
+        if let Some(window) = adapter(&self.handler, id) {
+            window.pending().driven = state.sent.is_some();
         }
     }
 }
@@ -202,7 +225,7 @@ impl<H: Handler> ApplicationHandler for App<H> {
                 Some(client) => {
                     if apply_ime_event(client, &ime).is_some() {
                         // The input method made these changes, so it is not told about them.
-                        while client.take_update().is_some() {}
+                        self.take_updates(window_id);
                         // The caret moved: the candidate window has to follow it.
                         self.sync(window_id, true, false);
                     }

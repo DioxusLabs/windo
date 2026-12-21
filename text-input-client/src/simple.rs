@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use crate::{
     Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
-    TextInputUpdate, UpdateQueue, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
+    TextInputUpdate, UpdateSink, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
 };
 
 /// A minimal [`TextInputClient`] backed by a `String`.
@@ -20,7 +20,7 @@ pub struct SimpleDocument {
     pub cell: (f64, f64),
     pub traits: TextInputTraits,
     batch_depth: usize,
-    updates: UpdateQueue,
+    updates: UpdateSink,
 }
 
 impl Default for SimpleDocument {
@@ -41,7 +41,7 @@ impl SimpleDocument {
             cell: (10.0, 20.0),
             traits: TextInputTraits::default(),
             batch_depth: 0,
-            updates: UpdateQueue::new(),
+            updates: UpdateSink::none(),
         }
     }
 
@@ -49,16 +49,21 @@ impl SimpleDocument {
         &self.text
     }
 
-    /// Record a change that the document cannot see itself, such as to [`traits`](Self::traits)
-    /// or [`cell`](Self::cell), for [`take_update`](TextInputClient::take_update).
+    /// Where the document reports its changes. Until this is set they go nowhere.
+    pub fn set_update_sink(&mut self, sink: UpdateSink) {
+        self.updates = sink;
+    }
+
+    /// Report a change that the document cannot see itself, such as to [`traits`](Self::traits)
+    /// or [`cell`](Self::cell).
     pub fn notify(&mut self, update: TextInputUpdate) {
-        self.updates.push(update);
+        self.updates.send(update);
     }
 
     fn set_selection_recorded(&mut self, selection: Selection) {
         if selection != self.selection {
             self.selection = selection;
-            self.updates.push(TextInputUpdate::SelectionChanged);
+            self.updates.send(TextInputUpdate::SelectionChanged);
         }
     }
 
@@ -137,7 +142,7 @@ impl TextInputClient for SimpleDocument {
         }
         self.text.replace_range(range.clone(), text);
         self.updates
-            .push(TextInputUpdate::TextChanged { range: range.clone(), new_len: text.len() });
+            .send(TextInputUpdate::TextChanged { range: range.clone(), new_len: text.len() });
         self.selection = Selection::new(
             adjust_offset(self.selection.anchor, &range, text.len()),
             adjust_offset(self.selection.focus, &range, text.len()),
@@ -292,9 +297,5 @@ impl TextInputClient for SimpleDocument {
 
     fn traits(&self) -> TextInputTraits {
         self.traits.clone()
-    }
-
-    fn take_update(&mut self) -> Option<TextInputUpdate> {
-        self.updates.pop()
     }
 }

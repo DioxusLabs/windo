@@ -4,7 +4,7 @@ use std::ops::Range;
 use crate::client::forward_document_methods;
 use crate::{
     Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
-    TextInputUpdate, UpdateQueue,
+    TextInputUpdate, UpdateSink,
 };
 
 /// Places a [`TextInputClient`] that reports geometry in its own layout space into window space.
@@ -21,7 +21,7 @@ pub struct WindowSpace<C> {
     origin: Point,
     scale: f64,
     clip: Option<Rect>,
-    updates: UpdateQueue,
+    updates: UpdateSink,
 }
 
 impl<C: TextInputClient> WindowSpace<C> {
@@ -32,7 +32,7 @@ impl<C: TextInputClient> WindowSpace<C> {
             origin: Point::default(),
             scale: 1.0,
             clip: None,
-            updates: UpdateQueue::new(),
+            updates: UpdateSink::none(),
         }
     }
 
@@ -40,7 +40,7 @@ impl<C: TextInputClient> WindowSpace<C> {
     pub fn set_origin(&mut self, origin: Point) {
         if origin != self.origin {
             self.origin = origin;
-            self.updates.push(TextInputUpdate::LayoutChanged);
+            self.updates.send(TextInputUpdate::LayoutChanged);
         }
     }
 
@@ -52,7 +52,7 @@ impl<C: TextInputClient> WindowSpace<C> {
     pub fn set_scale(&mut self, scale: f64) {
         if scale != self.scale {
             self.scale = scale;
-            self.updates.push(TextInputUpdate::LayoutChanged);
+            self.updates.send(TextInputUpdate::LayoutChanged);
         }
     }
 
@@ -66,15 +66,20 @@ impl<C: TextInputClient> WindowSpace<C> {
     pub fn set_clip(&mut self, clip: Option<Rect>) {
         if clip != self.clip {
             self.clip = clip;
-            self.updates.push(TextInputUpdate::LayoutChanged);
+            self.updates.send(TextInputUpdate::LayoutChanged);
         }
     }
 
-    /// Record a change that neither the wrapped client nor this wrapper can see, such as focus
-    /// moving to this field ([`TextInputUpdate::Reset`]), for
-    /// [`take_update`](TextInputClient::take_update).
+    /// Where the wrapper reports changes to the placement. The wrapped client reports its own
+    /// changes, to a sink of its own. Until this is set they go nowhere.
+    pub fn set_update_sink(&mut self, sink: UpdateSink) {
+        self.updates = sink;
+    }
+
+    /// Report a change that neither the wrapped client nor this wrapper can see, such as focus
+    /// moving to this field ([`TextInputUpdate::Reset`]).
     pub fn notify(&mut self, update: TextInputUpdate) {
-        self.updates.push(update);
+        self.updates.send(update);
     }
 
     pub fn clip(&self) -> Option<Rect> {
@@ -144,9 +149,5 @@ impl<C: TextInputClient> TextInputClient for WindowSpace<C> {
     fn hit_test(&mut self, point: Point) -> Option<usize> {
         let point = self.to_layout(point);
         self.inner.hit_test(point)
-    }
-
-    fn take_update(&mut self) -> Option<TextInputUpdate> {
-        self.inner.take_update().or_else(|| self.updates.pop())
     }
 }

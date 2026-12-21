@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
+use std::sync::{Arc, Mutex};
 
 use text_input_client::*;
 
@@ -348,29 +349,44 @@ fn simple_document_actions() {
     assert!(!d.perform_action(TextAction::Paste));
 }
 
-fn updates(client: &mut impl TextInputClient) -> Vec<TextInputUpdate> {
-    std::iter::from_fn(|| client.take_update()).collect()
+/// A sink that records what it is sent, and the record.
+fn recorder() -> (UpdateSink, Arc<Mutex<Vec<TextInputUpdate>>>) {
+    let record = Arc::new(Mutex::new(Vec::new()));
+    let sink = UpdateSink::new({
+        let record = record.clone();
+        move |update| record.lock().unwrap().push(update)
+    });
+    (sink, record)
+}
+
+fn updates(record: &Mutex<Vec<TextInputUpdate>>) -> Vec<TextInputUpdate> {
+    std::mem::take(&mut *record.lock().unwrap())
 }
 
 #[test]
-fn changes_are_recorded_in_order() {
+fn changes_are_reported_in_order() {
     let mut doc = SimpleDocument::new("日本");
-    assert!(updates(&mut doc).is_empty());
+    // Without a sink, changes go nowhere.
+    doc.set_selection(Selection::caret(3));
+    let (sink, record) = recorder();
+    doc.set_update_sink(sink);
+    assert!(updates(&record).is_empty());
 
     doc.replace(3..6, "é");
     doc.set_selection(Selection::caret(0));
     // Setting the selection it already has is not a change.
     doc.set_selection(Selection::caret(0));
     doc.perform_action(TextAction::Move(Movement::Forward));
-    assert_eq!(updates(&mut doc), [
+    assert_eq!(updates(&record), [
         TextInputUpdate::TextChanged { range: 3..6, new_len: 2 },
         TextInputUpdate::SelectionChanged,
+        TextInputUpdate::SelectionChanged,
     ]);
-    assert!(updates(&mut doc).is_empty());
+    assert!(updates(&record).is_empty());
 
-    // Composing is recorded like any other edit; a platform adapter drops what it caused.
+    // Composing is reported like any other edit; a platform adapter drops what it caused.
     doc.set_composing_text("ni", None);
-    assert_eq!(updates(&mut doc)[0], TextInputUpdate::TextChanged { range: 3..3, new_len: 2 });
+    assert_eq!(updates(&record)[0], TextInputUpdate::TextChanged { range: 3..3, new_len: 2 });
 }
 
 #[test]
@@ -398,12 +414,16 @@ fn update_queue_stays_small() {
 
 #[test]
 fn window_space_reports_its_own_and_inner_changes() {
-    let mut field = WindowSpace::new(SimpleDocument::new("abc"));
+    let (sink, record) = recorder();
+    let mut document = SimpleDocument::new("abc");
+    document.set_update_sink(sink.clone());
+    let mut field = WindowSpace::new(document);
+    field.set_update_sink(sink);
     field.set_origin(Point::new(5.0, 5.0));
     field.set_origin(Point::new(5.0, 5.0));
     field.set_selection(Selection::caret(1));
-    assert_eq!(updates(&mut field), [
-        TextInputUpdate::SelectionChanged,
-        TextInputUpdate::LayoutChanged
+    assert_eq!(updates(&record), [
+        TextInputUpdate::LayoutChanged,
+        TextInputUpdate::SelectionChanged
     ]);
 }

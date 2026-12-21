@@ -7,9 +7,9 @@
 //!
 //! - [`text_input`]: text input through a document that the application owns.
 //!
-//! Everything goes through the handler: `windo` adds nothing to `Window` or `ActiveEventLoop`.
-//! What the application has to tell the system is read from what the handler returns, after
-//! each callback.
+//! What the system asks of the application goes through the handler. What the application
+//! tells the system goes through [`Window`], which extends winit's
+//! [`Window`](winit_core::window::Window) the same way; [`create_window`] creates one.
 //!
 //! `Box<dyn ApplicationHandler>` cannot be downcast and `winit-core` has no hook for a handler
 //! like this, so `windo` sits between the application and the backend instead:
@@ -17,7 +17,8 @@
 //! - Where winit's own events and requests are enough to implement an extension, [`App`] wraps the
 //!   `Handler` in an ordinary `ApplicationHandler`. This works on every backend, including
 //!   unmodified ones, and with every way of running one (`run_app`, `run_app_on_demand`,
-//!   `pump_app_events`). `windo` reaches the application's windows through [`Handler::window`].
+//!   `pump_app_events`). `windo` reaches the application's windows through [`Handler::window`], and
+//!   finds what they were asked in the [`WindowAdapter`] that [`create_window`] returns.
 //! - Where the platform has to call the handler itself (for text input: AppKit, UIKit, Android,
 //!   TSF), the backend has its own entry point taking a `Box<dyn Handler>`, and [`run_app`] calls
 //!   it. No backend has one yet.
@@ -56,9 +57,11 @@
 
 mod app;
 pub mod text_input;
+mod window;
 
 pub use app::App;
-pub use windo_core::{Handler, Plain};
+pub use windo_core::{Handler, Plain, Window};
+pub use window::{WindowAdapter, create_window};
 use winit_core::error::EventLoopError;
 use winit_core::event_loop::EventLoopProvider;
 

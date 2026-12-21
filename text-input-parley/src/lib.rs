@@ -23,7 +23,7 @@ use parley::{
 };
 use text_input_client::{
     Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
-    TextInputUpdate, UpdateQueue, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
+    TextInputUpdate, UpdateSink, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
 };
 
 /// A [`PlainEditor`] together with the contexts it lays out with, as a [`TextInputClient`].
@@ -37,7 +37,7 @@ where
     font_cx: F,
     layout_cx: L,
     traits: TextInputTraits,
-    updates: UpdateQueue,
+    updates: UpdateSink,
     brush: PhantomData<T>,
 }
 
@@ -54,7 +54,7 @@ where
             font_cx,
             layout_cx,
             traits: TextInputTraits::default(),
-            updates: UpdateQueue::new(),
+            updates: UpdateSink::none(),
             brush: PhantomData,
         }
     }
@@ -82,11 +82,22 @@ where
         self.editor.borrow_mut().driver(self.font_cx.borrow_mut(), self.layout_cx.borrow_mut())
     }
 
-    /// Record a change made other than through [`TextInputClient`], for
-    /// [`take_update`](TextInputClient::take_update): to the editor directly (through
-    /// [`editor_mut`](Self::editor_mut) or [`driver`](Self::driver)), or to the traits.
+    /// Where the client reports its changes, typically the window's
+    /// `send_ime_update`. Until this is set they go nowhere.
+    pub fn with_update_sink(mut self, sink: UpdateSink) -> Self {
+        self.updates = sink;
+        self
+    }
+
+    /// See [`with_update_sink`](Self::with_update_sink).
+    pub fn set_update_sink(&mut self, sink: UpdateSink) {
+        self.updates = sink;
+    }
+
+    /// Report a change made other than through [`TextInputClient`]: to the editor directly
+    /// (through [`editor_mut`](Self::editor_mut) or [`driver`](Self::driver)), or to the traits.
     pub fn notify(&mut self, update: TextInputUpdate) {
-        self.updates.push(update);
+        self.updates.send(update);
     }
 
     /// The editor with an up-to-date layout.
@@ -137,7 +148,7 @@ where
             return;
         }
         self.driver().select_byte_range(anchor, focus);
-        self.updates.push(TextInputUpdate::SelectionChanged);
+        self.updates.send(TextInputUpdate::SelectionChanged);
     }
 
     fn composition(&self) -> Option<Range<usize>> {
@@ -183,7 +194,7 @@ where
         if let Some(composition) = composition {
             driver.set_compose_byte_range(composition.start, composition.end);
         }
-        self.updates.push(TextInputUpdate::TextChanged { range, new_len: text.len() });
+        self.updates.send(TextInputUpdate::TextChanged { range, new_len: text.len() });
     }
 
     fn rects_for_range(&mut self, range: Range<usize>, sink: &mut dyn FnMut(RangeRect)) {
@@ -255,10 +266,10 @@ where
 
     fn perform_action(&mut self, action: TextAction) -> bool {
         let (old_len, old_selection) = (self.len(), self.selection());
-        let recorded = self.updates.clone();
+        let sink = std::mem::take(&mut self.updates);
         let handled = self.perform_unrecorded(action);
         // Describe what the action did as one change, whichever way it was carried out.
-        self.updates = recorded;
+        self.updates = sink;
         let (new_len, selection) = (self.len(), self.selection());
         if new_len != old_len {
             let selected = old_selection.range();
@@ -274,19 +285,15 @@ where
                     TextInputUpdate::TextChanged { range, new_len: 0 }
                 },
             };
-            self.updates.push(update);
+            self.updates.send(update);
         } else if selection != old_selection {
-            self.updates.push(TextInputUpdate::SelectionChanged);
+            self.updates.send(TextInputUpdate::SelectionChanged);
         }
         handled
     }
 
     fn traits(&self) -> TextInputTraits {
         self.traits.clone()
-    }
-
-    fn take_update(&mut self) -> Option<TextInputUpdate> {
-        self.updates.pop()
     }
 }
 
