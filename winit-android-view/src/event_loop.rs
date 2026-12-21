@@ -14,6 +14,8 @@ use android_view::{
     SurfaceHolder, View, ViewPeer, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
+use text_input_client::TextInputClient;
+use windo_core::{Handler, Plain};
 use winit_core::application::ApplicationHandler;
 use winit_core::cursor::{CustomCursor, CustomCursorSource};
 use winit_core::error::{CreateWindowError, CustomCursorError, EventLoopError};
@@ -31,8 +33,6 @@ use winit_core::window::{self, Theme, Window as CoreWindow, WindowAttributes};
 use crate::keycodes::{self, KeyMapChar};
 use crate::text_input::{self, Change, Connection, TextInput};
 use crate::window::{GLOBAL_WINDOW, Requests, Shared, Window};
-use text_input_client::TextInputClient;
-use windo_core::{Handler, Plain};
 
 /// `View.VISIBLE`
 const VISIBLE: jint = 0;
@@ -666,12 +666,10 @@ impl Peer {
         let combined = match self.combining_accent.take() {
             Some(accent) => {
                 let combined = env
-                    .call_static_method(
-                        "android/view/KeyCharacterMap",
-                        "getDeadChar",
-                        "(II)I",
-                        &[(accent as jint).into(), (unicode as jint).into()],
-                    )
+                    .call_static_method("android/view/KeyCharacterMap", "getDeadChar", "(II)I", &[
+                        (accent as jint).into(),
+                        (unicode as jint).into(),
+                    ])
                     .unwrap()
                     .i()
                     .unwrap();

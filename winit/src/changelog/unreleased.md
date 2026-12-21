@@ -62,6 +62,10 @@ changelog entry.
   `pump_handler_events()`, which take a `windo::Handler`. While the handler returns a text input
   document for a window, `NSTextInputClient` reads and edits that document directly, and no
   `WindowEvent::Ime` is sent. `windo::run_app()` uses it.
+- On Android, add `winit_android_view::EventLoop::run_handler()`, which takes a `windo::Handler`.
+  While the handler returns a text input document for the view, the input method reads and edits
+  that document through an `InputConnection`, and the soft keyboard is shown. `windo::run_app()`
+  uses it.
 
 ### Fixed
 
