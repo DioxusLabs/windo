@@ -194,6 +194,8 @@ impl TextInputState {
             return;
         }
         for &window in windows {
+            // The touch keyboard is left to the system: it follows the edit context's focus.
+            while app.take_keyboard_request(window).is_some() {}
             let context = self.windows.borrow().get(&window).cloned();
             let Some(client) = app.text_input(window) else {
                 if context.is_some() {
