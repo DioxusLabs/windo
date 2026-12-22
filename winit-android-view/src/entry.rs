@@ -2,9 +2,10 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
-use android_view::jni::JNIEnv;
+use android_view::jni::EnvUnowned;
+use android_view::jni::errors::{self, ThrowRuntimeExAndDefault};
 use android_view::jni::sys::jlong;
-use android_view::{Context, View, register_view_natives};
+use android_view::{Context, RustView, register_view_natives};
 
 use crate::EventLoop;
 
@@ -18,29 +19,33 @@ const MAIN: &CStr = c"main";
 /// The JVM binds this by its symbol name, so applications need no `JNI_OnLoad`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_dioxus_windo_WinitView_newViewPeer<'local>(
-    mut env: JNIEnv<'local>,
-    view: View<'local>,
+    mut env: EnvUnowned<'local>,
+    view: RustView<'local>,
     context: Context<'local>,
 ) -> jlong {
-    register_view_natives(&mut env);
-    let (entry, main) = (find_symbol(ENTRY), find_symbol(MAIN));
-    EventLoop::with_current(&mut env, &view, &context, || {
-        if !entry.is_null() {
-            // SAFETY: `android_view_main!` exports this symbol as an `extern "C" fn()`.
-            let entry: unsafe extern "C" fn() = unsafe { std::mem::transmute(entry) };
-            unsafe { entry() };
-        } else if !main.is_null() {
-            // SAFETY: `main` has the C `main` signature, and does not need arguments.
-            let main: unsafe extern "C" fn(c_int, *const *const c_char) -> c_int =
-                unsafe { std::mem::transmute(main) };
-            unsafe { main(0, std::ptr::null()) };
-        } else {
-            panic!(
-                "WinitView found no entry point in the native library: use \
-                 `winit_android_view::android_view_main!`, or build the application as a binary"
-            );
-        }
+    env.with_env(|env| -> errors::Result<jlong> {
+        register_view_natives(env);
+        let (entry, main) = (find_symbol(ENTRY), find_symbol(MAIN));
+        Ok(EventLoop::with_current(env, &view, &context, || {
+            if !entry.is_null() {
+                // SAFETY: `android_view_main!` exports this symbol as an `extern "C" fn()`.
+                let entry: unsafe extern "C" fn() = unsafe { std::mem::transmute(entry) };
+                unsafe { entry() };
+            } else if !main.is_null() {
+                // SAFETY: `main` has the C `main` signature, and does not need arguments.
+                let main: unsafe extern "C" fn(c_int, *const *const c_char) -> c_int =
+                    unsafe { std::mem::transmute(main) };
+                unsafe { main(0, std::ptr::null()) };
+            } else {
+                panic!(
+                    "WinitView found no entry point in the native library: use \
+                     `winit_android_view::android_view_main!`, or build the application as a \
+                     binary"
+                );
+            }
+        }))
     })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// Looks up `name` in the library this crate is linked into.

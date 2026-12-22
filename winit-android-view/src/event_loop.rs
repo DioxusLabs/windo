@@ -5,12 +5,12 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use android_view::jni::JNIEnv;
 use android_view::jni::sys::{jint, jlong};
+use android_view::jni::{self, Env, jni_sig, jni_str};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
-    CallbackCtx, Configuration, Context, InputConnection, KeyEvent, MotionEvent, Rect,
-    SurfaceHolder, View, ViewPeer, register_view_peer,
+    CallbackCtx, Configuration, Context, InputConnection, KeyEvent, MotionEvent, Rect, RustView,
+    SurfaceHolder, ViewPeer, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
 use winit_core::application::ApplicationHandler;
@@ -41,21 +41,21 @@ const COMBINING_ACCENT_MASK: u32 = 0x7fff_ffff;
 
 type AppSlot = Rc<RefCell<Option<Box<dyn OurHandler>>>>;
 
-fn scale_factor<'local>(env: &mut JNIEnv<'local>, context: &Context<'local>) -> f64 {
-    let resources = context.resources(env);
-    let metrics = resources.display_metrics(env);
-    metrics.density(env) as f64
+fn scale_factor<'local>(env: &mut Env<'local>, context: &Context<'local>) -> f64 {
+    let resources = context.get_resources(env).unwrap();
+    let metrics = resources.get_display_metrics(env).unwrap();
+    metrics.density(env).unwrap() as f64
 }
 
-fn show_soft_input<'local>(env: &mut JNIEnv<'local>, view: &View<'local>) {
-    let imm = view.input_method_manager(env);
-    imm.show_soft_input(env, view, 0);
+fn show_soft_input<'local>(env: &mut Env<'local>, view: &RustView<'local>) {
+    let imm = view.input_method_manager(env).unwrap();
+    imm.show_soft_input(env, view, 0).unwrap();
 }
 
-fn hide_soft_input<'local>(env: &mut JNIEnv<'local>, view: &View<'local>) {
-    let imm = view.input_method_manager(env);
-    let window_token = view.window_token(env);
-    imm.hide_soft_input_from_window(env, &window_token, 0);
+fn hide_soft_input<'local>(env: &mut Env<'local>, view: &RustView<'local>) {
+    let imm = view.input_method_manager(env).unwrap();
+    let window_token = view.as_view().get_window_token(env).unwrap();
+    imm.hide_soft_input_from_window(env, &window_token, 0).unwrap();
 }
 
 /// The not-yet-running event loop for one `RustView`.
@@ -85,8 +85,8 @@ impl EventLoop {
     /// With the `ndk-context` feature (on by default), the first call in the process also
     /// initializes the `ndk-context` crate's Android context, as `android-activity` does.
     pub fn new<'local>(
-        env: &mut JNIEnv<'local>,
-        view: &View<'local>,
+        env: &mut Env<'local>,
+        view: &RustView<'local>,
         context: &Context<'local>,
     ) -> Self {
         #[cfg(feature = "ndk-context")]
@@ -124,8 +124,8 @@ impl EventLoop {
     /// `main` is expected to take the event loop with [`EventLoop::current`] and to hand its
     /// application to [`EventLoop::run_app`], which returns immediately.
     pub fn with_current<'local>(
-        env: &mut JNIEnv<'local>,
-        view: &View<'local>,
+        env: &mut Env<'local>,
+        view: &RustView<'local>,
         context: &Context<'local>,
         main: impl FnOnce(),
     ) -> jlong {
@@ -166,8 +166,8 @@ thread_local! {
 
 /// Shorthand for `EventLoop::new(..).register_app(app)`.
 pub fn register_app<'local>(
-    env: &mut JNIEnv<'local>,
-    view: &View<'local>,
+    env: &mut Env<'local>,
+    view: &RustView<'local>,
     context: &Context<'local>,
     app: impl OurHandler + 'static,
 ) -> jlong {
@@ -405,8 +405,8 @@ impl Peer {
     /// Runs one event loop iteration, with `f` delivering the events that caused it.
     fn iteration<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
-        f: impl FnOnce(&mut Self, &mut CallbackCtx<'local>, &mut dyn ApplicationHandler),
+        ctx: &mut CallbackCtx<'_, 'local>,
+        f: impl FnOnce(&mut Self, &mut CallbackCtx<'_, 'local>, &mut dyn ApplicationHandler),
     ) {
         let app = if self.exited { None } else { self.app.borrow_mut().take() };
         let Some(mut app) = app else {
@@ -480,7 +480,7 @@ impl Peer {
         let needs_frame =
             (self.pending_redraw && self.has_surface) || control_flow == ControlFlow::Poll;
         if needs_frame && !self.frame_callback_posted {
-            ctx.view.post_frame_callback(&mut ctx.env);
+            ctx.view.post_frame_callback(ctx.env).unwrap();
             self.frame_callback_posted = true;
         }
 
@@ -490,13 +490,13 @@ impl Peer {
         };
         if deadline != self.delayed_callback_deadline {
             if self.delayed_callback_deadline.is_some() {
-                ctx.view.remove_delayed_callbacks(&mut ctx.env);
+                ctx.view.remove_delayed_callbacks(ctx.env).unwrap();
             }
             if let Some(deadline) = deadline {
                 let delay = deadline.saturating_duration_since(Instant::now());
                 // Round up, so that we don't wake up just before the deadline.
                 let millis = delay.as_nanos().div_ceil(1_000_000).min(i64::MAX as u128) as i64;
-                ctx.view.post_delayed(&mut ctx.env, millis);
+                ctx.view.post_delayed(ctx.env, millis).unwrap();
             }
             self.delayed_callback_deadline = deadline;
         }
@@ -506,11 +506,11 @@ impl Peer {
 
     fn cancel_callbacks(&mut self, ctx: &mut CallbackCtx) {
         if self.frame_callback_posted {
-            ctx.view.remove_frame_callback(&mut ctx.env);
+            ctx.view.remove_frame_callback(ctx.env).unwrap();
             self.frame_callback_posted = false;
         }
         if self.delayed_callback_deadline.take().is_some() {
-            ctx.view.remove_delayed_callbacks(&mut ctx.env);
+            ctx.view.remove_delayed_callbacks(ctx.env).unwrap();
         }
     }
 
@@ -556,7 +556,7 @@ impl Peer {
 
     fn on_key_event<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         keycode: Keycode,
         key: &KeyEvent<'local>,
     ) -> bool {
@@ -567,12 +567,12 @@ impl Peer {
             return false;
         }
 
-        let action = key.action(&mut ctx.env);
+        let action = key.action(ctx.env);
         let state = match action {
             KeyAction::Down => event::ElementState::Pressed,
             _ => event::ElementState::Released,
         };
-        let key_char = self.character_map_and_combine_key(&mut ctx.env, key, action);
+        let key_char = self.character_map_and_combine_key(ctx.env, key, action);
         let logical_key = keycodes::to_logical(key_char, keycode);
         let text = if state == event::ElementState::Pressed {
             logical_key.to_text().map(smol_str::SmolStr::new)
@@ -580,13 +580,13 @@ impl Peer {
             None
         };
         let event = event::WindowEvent::KeyboardInput {
-            device_id: Some(DeviceId::from_raw(key.device_id(&mut ctx.env) as i64)),
+            device_id: Some(DeviceId::from_raw(key.get_device_id(ctx.env).unwrap() as i64)),
             event: event::KeyEvent {
                 state,
                 physical_key: keycodes::to_physical_key(keycode),
                 logical_key: logical_key.clone(),
                 location: keycodes::to_location(keycode),
-                repeat: key.repeat_count(&mut ctx.env) > 0,
+                repeat: key.get_repeat_count(ctx.env).unwrap() > 0,
                 text: text.clone(),
                 text_with_all_modifiers: text,
                 key_without_modifiers: logical_key,
@@ -604,12 +604,11 @@ impl Peer {
     /// `KeyCharacterMap`, combining it with a preceding dead key if there is one.
     fn character_map_and_combine_key<'local>(
         &mut self,
-        env: &mut JNIEnv<'local>,
+        env: &mut Env<'local>,
         key: &KeyEvent<'local>,
         action: KeyAction,
     ) -> Option<KeyMapChar> {
-        let unicode =
-            env.call_method(&key.0, "getUnicodeChar", "()I", &[]).unwrap().i().unwrap() as u32;
+        let unicode = key.get_unicode_char(env).unwrap() as u32;
         if unicode == 0 {
             // Leave any combining accent in tact (this matches how other Android apps work).
             return None;
@@ -633,10 +632,12 @@ impl Peer {
         let combined = match self.combining_accent.take() {
             Some(accent) => {
                 let combined = env
-                    .call_static_method("android/view/KeyCharacterMap", "getDeadChar", "(II)I", &[
-                        (accent as jint).into(),
-                        (unicode as jint).into(),
-                    ])
+                    .call_static_method(
+                        jni_str!(jni = jni, "android/view/KeyCharacterMap"),
+                        jni_str!(jni = jni, "getDeadChar"),
+                        jni_sig!(jni = jni, "(II)I"),
+                        &[(accent as jint).into(), (unicode as jint).into()],
+                    )
                     .unwrap()
                     .i()
                     .unwrap();
@@ -651,7 +652,7 @@ impl Peer {
 impl ViewPeer for Peer {
     fn on_key_down<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         key_code: Keycode,
         event: &KeyEvent<'local>,
     ) -> bool {
@@ -660,7 +661,7 @@ impl ViewPeer for Peer {
 
     fn on_key_up<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         key_code: Keycode,
         event: &KeyEvent<'local>,
     ) -> bool {
@@ -669,11 +670,11 @@ impl ViewPeer for Peer {
 
     fn on_touch_event<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         motion_event: &MotionEvent<'local>,
     ) -> bool {
-        let env = &mut ctx.env;
-        let device_id = Some(DeviceId::from_raw(motion_event.device_id(env) as i64));
+        let env = &mut *ctx.env;
+        let device_id = Some(DeviceId::from_raw(motion_event.get_device_id(env).unwrap() as i64));
         let action = motion_event.action_masked(env);
 
         let pointer_indices = match action {
@@ -681,10 +682,12 @@ impl ViewPeer for Peer {
             | MotionAction::PointerDown
             | MotionAction::Up
             | MotionAction::PointerUp => {
-                let index = motion_event.action_index(env);
+                let index = motion_event.get_action_index(env).unwrap();
                 index..index + 1
             },
-            MotionAction::Move | MotionAction::Cancel => 0..motion_event.pointer_count(env),
+            MotionAction::Move | MotionAction::Cancel => {
+                0..motion_event.get_pointer_count(env).unwrap()
+            },
             // TODO: mouse and stylus events
             _ => return false,
         };
@@ -696,10 +699,11 @@ impl ViewPeer for Peer {
                 continue;
             }
             let position = PhysicalPosition {
-                x: motion_event.x_at(env, index) as f64,
-                y: motion_event.y_at(env, index) as f64,
+                x: motion_event.get_x_int(env, index).unwrap() as f64,
+                y: motion_event.get_y_int(env, index).unwrap() as f64,
             };
-            let finger_id = FingerId::from_raw(motion_event.pointer_id(env, index) as usize);
+            let finger_id =
+                FingerId::from_raw(motion_event.get_pointer_id(env, index).unwrap() as usize);
             let force =
                 Some(Force::Normalized(motion_event.axis(env, Axis::Pressure, index) as f64));
 
@@ -773,7 +777,7 @@ impl ViewPeer for Peer {
 
     fn on_focus_changed<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         gain_focus: bool,
         _direction: jint,
         _previously_focused_rect: Option<&Rect<'local>>,
@@ -785,7 +789,7 @@ impl ViewPeer for Peer {
     fn on_window_focus_changed(&mut self, ctx: &mut CallbackCtx, has_window_focus: bool) {
         self.window_focused = has_window_focus;
         // The view may have been focused before the peer could observe it.
-        self.view_focused = ctx.view.is_focused(&mut ctx.env);
+        self.view_focused = ctx.view.as_view().is_focused(ctx.env).unwrap();
         self.update_focus(ctx);
     }
 
@@ -814,11 +818,11 @@ impl ViewPeer for Peer {
 
     fn on_configuration_changed<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         new_config: &Configuration<'local>,
     ) {
         // `DisplayMetrics.DENSITY_DEFAULT` is 160.
-        let scale_factor = new_config.density_dpi(&mut ctx.env) as f64 / 160.0;
+        let scale_factor = new_config.density_dpi(ctx.env).unwrap() as f64 / 160.0;
         self.iteration(ctx, |this, ctx, app| {
             this.update_scale_factor(ctx, app, scale_factor);
         });
@@ -826,10 +830,10 @@ impl ViewPeer for Peer {
 
     fn surface_created<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         holder: &SurfaceHolder<'local>,
     ) {
-        let native_window = holder.surface(&mut ctx.env).to_native_window(&mut ctx.env);
+        let native_window = holder.get_surface(ctx.env).unwrap().to_native_window(ctx.env);
         let surface_size =
             PhysicalSize::new(native_window.width() as u32, native_window.height() as u32);
         self.iteration(ctx, |this, _ctx, app| {
@@ -844,15 +848,15 @@ impl ViewPeer for Peer {
 
     fn surface_changed<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         _holder: &SurfaceHolder<'local>,
         _format: jint,
         width: jint,
         height: jint,
     ) {
         let surface_size = PhysicalSize::new(width as u32, height as u32);
-        let context = ctx.view.context(&mut ctx.env);
-        let scale_factor = scale_factor(&mut ctx.env, &context);
+        let context = ctx.view.as_view().get_context(ctx.env).unwrap();
+        let scale_factor = scale_factor(ctx.env, &context);
         self.iteration(ctx, |this, ctx, app| {
             this.update_scale_factor(ctx, app, scale_factor);
             this.active.shared.state.lock().unwrap().surface_size = surface_size;
@@ -866,7 +870,7 @@ impl ViewPeer for Peer {
 
     fn surface_destroyed<'local>(
         &mut self,
-        ctx: &mut CallbackCtx<'local>,
+        ctx: &mut CallbackCtx<'_, 'local>,
         _holder: &SurfaceHolder<'local>,
     ) {
         self.iteration(ctx, |this, _ctx, app| {

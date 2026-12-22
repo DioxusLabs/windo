@@ -4,12 +4,12 @@ plugins {
 }
 
 android {
-    namespace 'dev.dioxus.windo'
+    namespace = 'dev.dioxus.windo'
 
-    compileSdk 36
+    compileSdk = 37
 
     defaultConfig {
-        minSdk 25
+        minSdk 24
         targetSdk 36
         versionCode 1
         versionName "0.1.0"
@@ -34,7 +34,7 @@ android {
 dependencies {
     // `RustView`. This must be the same revision as the `android-view` crate that
     // `winit-android-view` depends on.
-    api 'com.github.nicoburns:rustview:301f8c4'
+    api 'com.github.nicoburns:rustview:681141c'
 }
 
 afterEvaluate {
