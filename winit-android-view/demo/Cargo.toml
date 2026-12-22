@@ -1,0 +1,19 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name = "winit-android-view-demo"
+publish = false
+rust-version.workspace = true
+version = "0.0.0"
+
+[lib]
+crate-type = ["cdylib"]
+name = "main"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+font8x8 = "0.3.1"
+log = "0.4"
+softbuffer = { version = "0.4.8", default-features = false }
+winit-android-view.workspace = true
+winit-core.workspace = true

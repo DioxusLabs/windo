@@ -1,0 +1,30 @@
+[package]
+description = "Winit backend for an Android `View`, driven on the UI thread"
+documentation = "https://docs.rs/winit-android-view"
+edition.workspace = true
+license.workspace = true
+name = "winit-android-view"
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+default = ["ndk-context"]
+# Initialize the `ndk-context` crate's process-wide Android context when the first event loop
+# is created, as `android-activity` does. Disable this if something else in the process
+# initializes it.
+ndk-context = []
+
+# Platform-specific
+[target.'cfg(target_os = "android")'.dependencies]
+android-view = { git = "https://github.com/nicoburns/rustview" }
+dpi.workspace = true
+libc = "0.2"
+rwh_06.workspace = true
+smol_str.workspace = true
+tracing.workspace = true
+winit-core.workspace = true
+
+[package.metadata.docs.rs]
+targets = ["aarch64-linux-android"]
