@@ -5,12 +5,12 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use android_view::jni::Env;
 use android_view::jni::sys::{jint, jlong};
-use android_view::jni::{self, Env, jni_sig, jni_str};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
-    CallbackCtx, Configuration, Context, InputConnection, KeyEvent, MotionEvent, Rect, RustView,
-    SurfaceHolder, ViewPeer, register_view_peer,
+    CallbackCtx, Configuration, Context, InputConnection, KeyCharacterMap, KeyEvent, MotionEvent,
+    Rect, RustView, SurfaceHolder, ViewPeer, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
 use winit_core::application::ApplicationHandler;
@@ -54,12 +54,7 @@ fn scale_factor<'local>(env: &mut Env<'local>, context: &Context<'local>) -> f64
 
 /// The theme in a `Configuration`'s `uiMode`, or `None` if it does not specify one.
 fn theme<'local>(env: &mut Env<'local>, config: &Configuration<'local>) -> Option<Theme> {
-    let ui_mode = env
-        .get_field(config, jni_str!(jni = jni, "uiMode"), jni_sig!(jni = jni, "I"))
-        .unwrap()
-        .i()
-        .unwrap();
-    match ui_mode & UI_MODE_NIGHT_MASK {
+    match config.ui_mode(env).unwrap() & UI_MODE_NIGHT_MASK {
         UI_MODE_NIGHT_NO => Some(Theme::Light),
         UI_MODE_NIGHT_YES => Some(Theme::Dark),
         _ => None,
@@ -68,17 +63,7 @@ fn theme<'local>(env: &mut Env<'local>, config: &Configuration<'local>) -> Optio
 
 fn initial_theme<'local>(env: &mut Env<'local>, context: &Context<'local>) -> Option<Theme> {
     let resources = context.get_resources(env).unwrap();
-    let config = env
-        .call_method(
-            &resources,
-            jni_str!(jni = jni, "getConfiguration"),
-            jni_sig!(jni = jni, "()Landroid/content/res/Configuration;"),
-            &[],
-        )
-        .unwrap()
-        .l()
-        .unwrap();
-    let config = env.cast_local::<Configuration<'_>>(config).unwrap();
+    let config = resources.get_configuration(env).unwrap();
     theme(env, &config)
 }
 
@@ -678,16 +663,8 @@ impl Peer {
         // Dead keys are only combined on key down.
         let combined = match self.combining_accent.take() {
             Some(accent) => {
-                let combined = env
-                    .call_static_method(
-                        jni_str!(jni = jni, "android/view/KeyCharacterMap"),
-                        jni_str!(jni = jni, "getDeadChar"),
-                        jni_sig!(jni = jni, "(II)I"),
-                        &[(accent as jint).into(), (unicode as jint).into()],
-                    )
-                    .unwrap()
-                    .i()
-                    .unwrap();
+                let combined =
+                    KeyCharacterMap::get_dead_char(env, accent as jint, unicode as jint).unwrap();
                 if combined == 0 { None } else { char::from_u32(combined as u32) }
             },
             None => Some(unicode),
