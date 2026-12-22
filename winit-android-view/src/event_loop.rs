@@ -39,12 +39,47 @@ const COMBINING_ACCENT: u32 = 0x8000_0000;
 /// `KeyCharacterMap.COMBINING_ACCENT_MASK`
 const COMBINING_ACCENT_MASK: u32 = 0x7fff_ffff;
 
+// `android.content.res.Configuration` constants.
+const UI_MODE_NIGHT_MASK: jint = 0x30;
+const UI_MODE_NIGHT_NO: jint = 0x10;
+const UI_MODE_NIGHT_YES: jint = 0x20;
+
 type AppSlot = Rc<RefCell<Option<Box<dyn OurHandler>>>>;
 
 fn scale_factor<'local>(env: &mut Env<'local>, context: &Context<'local>) -> f64 {
     let resources = context.get_resources(env).unwrap();
     let metrics = resources.get_display_metrics(env).unwrap();
     metrics.density(env).unwrap() as f64
+}
+
+/// The theme in a `Configuration`'s `uiMode`, or `None` if it does not specify one.
+fn theme<'local>(env: &mut Env<'local>, config: &Configuration<'local>) -> Option<Theme> {
+    let ui_mode = env
+        .get_field(config, jni_str!(jni = jni, "uiMode"), jni_sig!(jni = jni, "I"))
+        .unwrap()
+        .i()
+        .unwrap();
+    match ui_mode & UI_MODE_NIGHT_MASK {
+        UI_MODE_NIGHT_NO => Some(Theme::Light),
+        UI_MODE_NIGHT_YES => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+fn initial_theme<'local>(env: &mut Env<'local>, context: &Context<'local>) -> Option<Theme> {
+    let resources = context.get_resources(env).unwrap();
+    let config = env
+        .call_method(
+            &resources,
+            jni_str!(jni = jni, "getConfiguration"),
+            jni_sig!(jni = jni, "()Landroid/content/res/Configuration;"),
+            &[],
+        )
+        .unwrap()
+        .l()
+        .unwrap();
+    let config = env.cast_local::<Configuration<'_>>(config).unwrap();
+    theme(env, &config)
 }
 
 fn show_soft_input<'local>(env: &mut Env<'local>, view: &RustView<'local>) {
@@ -92,7 +127,11 @@ impl EventLoop {
         #[cfg(feature = "ndk-context")]
         context.init_ndk_context(env);
 
-        let shared = Arc::new(Shared::new(view.handle(env), scale_factor(env, context)));
+        let shared = Arc::new(Shared::new(
+            view.handle(env),
+            scale_factor(env, context),
+            initial_theme(env, context),
+        ));
         let active = ActiveEventLoop {
             shared,
             control_flow: Rc::new(Cell::new(ControlFlow::default())),
@@ -278,7 +317,7 @@ impl CoreActiveEventLoop for ActiveEventLoop {
     }
 
     fn system_theme(&self) -> Option<Theme> {
-        None
+        self.shared.state.lock().unwrap().theme
     }
 
     fn listen_device_events(&self, _allowed: DeviceEvents) {}
@@ -554,6 +593,14 @@ impl Peer {
         app.window_event(&self.active, GLOBAL_WINDOW, event);
     }
 
+    fn update_theme(&mut self, app: &mut dyn ApplicationHandler, theme: Option<Theme>) {
+        let previous =
+            std::mem::replace(&mut self.active.shared.state.lock().unwrap().theme, theme);
+        if let Some(theme) = theme.filter(|_| theme != previous) {
+            app.window_event(&self.active, GLOBAL_WINDOW, event::WindowEvent::ThemeChanged(theme));
+        }
+    }
+
     fn on_key_event<'local>(
         &mut self,
         ctx: &mut CallbackCtx<'_, 'local>,
@@ -823,8 +870,10 @@ impl ViewPeer for Peer {
     ) {
         // `DisplayMetrics.DENSITY_DEFAULT` is 160.
         let scale_factor = new_config.density_dpi(ctx.env).unwrap() as f64 / 160.0;
+        let theme = theme(ctx.env, new_config);
         self.iteration(ctx, |this, ctx, app| {
             this.update_scale_factor(ctx, app, scale_factor);
+            this.update_theme(app, theme);
         });
     }
 

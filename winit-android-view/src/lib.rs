@@ -30,6 +30,10 @@
 //! `main` runs once per view, so again when the activity is recreated: process-wide setup in
 //! it must tolerate being repeated.
 //!
+//! When the system switches between light and dark mode, Android recreates the activity unless
+//! `android:configChanges` in its manifest includes `uiMode`. `ThemeChanged` is only delivered if
+//! it does; otherwise the new view starts out with the new theme.
+//!
 //! To bind a `RustView` subclass yourself instead, create the loop with [`EventLoop::new`] in
 //! its native `newViewPeer` and return [`EventLoop::register_app`]'s result.
 //!
@@ -41,6 +45,7 @@
 //! | `resumed` / `suspended` | window visibility changes (activity started / stopped) |
 //! | `can_create_surfaces` / `destroy_surfaces` | `surfaceCreated` / `surfaceDestroyed` |
 //! | `SurfaceResized` | `surfaceChanged` |
+//! | `ThemeChanged` | night mode changes in `onConfigurationChanged` |
 //! | `RedrawRequested` | `Choreographer` frame callback, after `Window::request_redraw` |
 //! | `ControlFlow::WaitUntil` | `View.postDelayed` |
 //! | `ControlFlow::Poll` | one iteration per `Choreographer` frame |

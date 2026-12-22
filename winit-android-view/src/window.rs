@@ -30,6 +30,7 @@ pub(crate) struct State {
     pub(crate) native_window: Option<NativeWindow>,
     pub(crate) surface_size: PhysicalSize<u32>,
     pub(crate) scale_factor: f64,
+    pub(crate) theme: Option<Theme>,
     pub(crate) has_focus: bool,
     pub(crate) ime_capabilities: Option<ImeCapabilities>,
     pub(crate) requests: Requests,
@@ -53,13 +54,14 @@ pub(crate) struct Requests {
 }
 
 impl Shared {
-    pub(crate) fn new(view: ViewHandle, scale_factor: f64) -> Self {
+    pub(crate) fn new(view: ViewHandle, scale_factor: f64, theme: Option<Theme>) -> Self {
         Self {
             view,
             state: Mutex::new(State {
                 native_window: None,
                 surface_size: PhysicalSize::new(0, 0),
                 scale_factor,
+                theme,
                 has_focus: false,
                 ime_capabilities: None,
                 requests: Requests::default(),
@@ -307,7 +309,7 @@ impl CoreWindow for Window {
     fn set_theme(&self, _theme: Option<Theme>) {}
 
     fn theme(&self) -> Option<Theme> {
-        None
+        self.shared.state.lock().unwrap().theme
     }
 
     fn set_content_protected(&self, _protected: bool) {}

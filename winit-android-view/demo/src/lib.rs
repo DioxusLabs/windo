@@ -20,12 +20,13 @@ use winit_core::event::{
 use winit_core::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit_core::keyboard::{Key, NamedKey};
 use winit_core::window::{
-    ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, Window, WindowAttributes,
+    ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, Theme, Window, WindowAttributes,
     WindowId,
 };
 
 const TICK: Duration = Duration::from_millis(500);
-const BACKGROUND: u32 = 0x10_14_1c;
+const DARK_BACKGROUND: u32 = 0x10_14_1c;
+const LIGHT_BACKGROUND: u32 = 0xf4_f6_fa;
 const PALETTE: [u32; 6] = [0xff5c5c, 0x5cd65c, 0x5c9cff, 0xffd24d, 0xd66cff, 0x4dd2d2];
 
 type Surface = softbuffer::Surface<Arc<dyn Window>, Arc<dyn Window>>;
@@ -130,25 +131,31 @@ impl App {
         self.frames += 1;
         let scale_factor = window.scale_factor();
         let scale = (scale_factor.round() as i32).max(1);
+        let theme = window.theme();
+        let light = theme == Some(Theme::Light);
+        let background = if light { LIGHT_BACKGROUND } else { DARK_BACKGROUND };
+        // The colours are chosen for a dark background: darken them on a light one.
+        let foreground = |colour: u32| if light { (colour >> 1) & 0x7f7f7f } else { colour };
 
         surface.resize(width, height).unwrap();
         let mut buffer = surface.buffer_mut().unwrap();
         let mut canvas =
             Canvas { pixels: &mut buffer, width: size.width as i32, height: size.height as i32 };
-        canvas.pixels.fill(BACKGROUND);
+        canvas.pixels.fill(background);
 
         for &(x, y, colour) in &self.dots {
             canvas.disc(x, y, 5 * scale, colour);
         }
         for &(_, x, y) in &self.active_touches {
-            canvas.disc(x as i32, y as i32, 22 * scale, 0xffffff);
-            canvas.disc(x as i32, y as i32, 18 * scale, BACKGROUND);
+            canvas.disc(x as i32, y as i32, 22 * scale, foreground(0xffffff));
+            canvas.disc(x as i32, y as i32, 18 * scale, background);
         }
 
         let blink = if self.ticks.is_multiple_of(2) { '*' } else { ' ' };
         let lines = [
             (0xffffff, format!("WINIT-ANDROID-VIEW DEMO {blink}")),
             (0xaab4c8, format!("surface {}x{} scale {scale_factor:.2}", size.width, size.height)),
+            (0xaab4c8, format!("theme {theme:?}")),
             (
                 0xaab4c8,
                 format!(
@@ -188,7 +195,7 @@ impl App {
         let margin = 8 * scale;
         let mut y = 40 * scale;
         for (colour, line) in &lines {
-            canvas.text(margin, y, scale, *colour, line);
+            canvas.text(margin, y, scale, foreground(*colour), line);
             y += line_height;
         }
 
@@ -198,7 +205,7 @@ impl App {
         canvas.rect(button.0, button.1, button.2, button.3, 0x2d6cdf);
         canvas.text(button.0 + 12 * scale, button.1 + 12 * scale, scale * 3 / 2, 0xffffff, label);
         y += button.3 + 12 * scale;
-        canvas.text(margin, y, scale, 0x6b7385, "touch below to paint");
+        canvas.text(margin, y, scale, foreground(0x6b7385), "touch below to paint");
         self.button = button;
 
         window.pre_present_notify();
@@ -295,6 +302,10 @@ impl ApplicationHandler for App {
             },
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 log::info!("ScaleFactorChanged: {scale_factor}");
+            },
+            WindowEvent::ThemeChanged(theme) => {
+                log::info!("ThemeChanged: {theme:?}");
+                self.request_redraw();
             },
             WindowEvent::Focused(focused) => {
                 log::info!("Focused: {focused}");
