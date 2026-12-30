@@ -297,8 +297,8 @@ jobs:
       with:
         distribution: temurin
         java-version: 17
-    - name: Build the Java library and the demo APK
-      run: ./gradlew :winit-android-view:assembleRelease :winit-android-view-demo:assembleDebug
+    - name: Build the demo APK
+      run: ./gradlew :winit-android-view-demo:assembleDebug
 
   cargo-deny:
     name: Run cargo-deny

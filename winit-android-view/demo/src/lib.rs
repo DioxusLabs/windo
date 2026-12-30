@@ -1,7 +1,7 @@
 //! A plain winit `ApplicationHandler`, rendered with softbuffer, running inside a `RustView`
 //! through `winit-android-view`.
 //!
-//! Nothing in `App` is Android-specific, and there is no JNI here: the Java `WinitView` calls
+//! Nothing in `App` is Android-specific, and there is no JNI here: the Java `RustView` calls
 //! `main`, at the bottom of this file.
 
 #![cfg(target_os = "android")]
@@ -422,8 +422,8 @@ fn main() {
             .with_max_level(log::LevelFilter::Debug)
             .with_tag("winit-demo"),
     );
-    // `WinitView` installs the view's event loop before calling `main`.
-    let event_loop = EventLoop::current().expect("main was not called by a WinitView");
+    // `RustView` installs the view's event loop before calling `main`.
+    let event_loop = EventLoop::current().expect("main was not called by a RustView");
     let app = App::new(event_loop.create_proxy());
     // Register and return: `App` is driven from the view's callbacks on the UI thread.
     event_loop.register_app(Plain(app));

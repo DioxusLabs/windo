@@ -1,4 +1,4 @@
-//! The native side of the Java `WinitView` class.
+//! The implementation of the Java `RustView` class.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
@@ -14,11 +14,11 @@ const ENTRY: &CStr = c"winit_android_view_main";
 /// The C `main` of an application built as a binary.
 const MAIN: &CStr = c"main";
 
-/// `WinitView.newViewPeer`: creates the view's event loop and runs the application's `main`.
+/// `RustView.newViewPeer`: creates the view's event loop and runs the application's `main`.
 ///
 /// The JVM binds this by its symbol name, so applications need no `JNI_OnLoad`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_dioxus_windo_WinitView_newViewPeer<'local>(
+pub extern "system" fn Java_org_linebender_android_rustview_RustView_newViewPeer<'local>(
     mut env: EnvUnowned<'local>,
     view: RustView<'local>,
     context: Context<'local>,
@@ -38,7 +38,7 @@ pub extern "system" fn Java_dev_dioxus_windo_WinitView_newViewPeer<'local>(
                 unsafe { main(0, std::ptr::null()) };
             } else {
                 panic!(
-                    "WinitView found no entry point in the native library: use \
+                    "RustView found no entry point in the native library: use \
                      `winit_android_view::android_view_main!`, or build the application as a \
                      binary"
                 );
@@ -71,7 +71,7 @@ fn find_symbol(name: &CStr) -> *mut c_void {
     }
 }
 
-/// Exports `$main` as the entry point that the Java `WinitView` class calls.
+/// Exports `$main` as the entry point that the Java `RustView` class calls.
 ///
 /// This is needed by applications built as a `cdylib` (with `cargo ndk`, for example).
 /// Applications built as a binary (with `dx`, for example) do not need it, because their

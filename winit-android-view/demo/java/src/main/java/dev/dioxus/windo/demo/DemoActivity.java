@@ -5,7 +5,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.widget.FrameLayout;
 
-import dev.dioxus.windo.WinitView;
+import org.linebender.android.rustview.RustView;
 
 public final class DemoActivity extends Activity {
     static {
@@ -15,7 +15,7 @@ public final class DemoActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        View view = new WinitView(this);
+        View view = new RustView(this);
         view.setLayoutParams(
                 new FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,

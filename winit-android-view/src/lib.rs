@@ -11,9 +11,8 @@
 //!
 //! # Usage
 //!
-//! Put a `WinitView` (`dev.dioxus.windo.WinitView`, from the Android library in this crate's `java`
-//! directory, or your own subclass of it) in an
-//! activity that has loaded your native library. Creating the view calls your `main`, which
+//! Put a `RustView` (`org.linebender.android.rustview.RustView`, from `android-view`'s Java library)
+//! in an activity that has loaded your native library. Creating the view calls your `main`, which
 //! takes the view's event loop and registers the application:
 //!
 //! ```ignore
@@ -34,7 +33,11 @@
 //! `android:configChanges` in its manifest includes `uiMode`. `ThemeChanged` is only delivered if
 //! it does; otherwise the new view starts out with the new theme.
 //!
-//! To bind a `RustView` subclass yourself instead, create the loop with [`EventLoop::new`] in
+//! This crate implements the `RustView` class itself, so nothing else in the application can. Views
+//! that aren't driven by winit need their own subclass that overrides `newViewPeer`; see
+//! [`android_view::register_view_class`].
+//!
+//! To bind a `RustView` subclass to winit yourself, create the loop with [`EventLoop::new`] in
 //! its native `newViewPeer` and return [`EventLoop::register_app`]'s result.
 //!
 //! # How winit's model maps onto a view

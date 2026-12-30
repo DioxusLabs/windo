@@ -9,9 +9,11 @@ and returns. See the crate documentation for usage.
 
 - `src`: the Rust crate. It is built on the `android-view` crate from
   [rustview](https://github.com/nicoburns/rustview).
-- `java`: an Android library with one class, `dev.dioxus.windo.WinitView`, a `RustView` whose
-  native peer is this crate. It depends on rustview's Java library through JitPack.
 - `demo`: a demo application.
+
+There is no Java code here: applications use rustview's `RustView` class, which this crate
+implements. Its Java library is available through JitPack, and must be the same revision as the
+`android-view` crate.
 
 ## Building the demo
 

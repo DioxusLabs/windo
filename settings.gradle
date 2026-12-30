@@ -18,7 +18,5 @@ dependencyResolutionManagement {
     }
 }
 
-include ':winit-android-view'
-project(':winit-android-view').projectDir = file('winit-android-view/java')
 include ':winit-android-view-demo'
 project(':winit-android-view-demo').projectDir = file('winit-android-view/demo/java')
