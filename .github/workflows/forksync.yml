@@ -1,0 +1,25 @@
+name: forksync
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # A PAT or GitHub App token is needed for sync PRs to trigger CI, and for
+      # pushing upstream changes to .github/workflows. GITHUB_TOKEN can do neither.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORKSYNC_TOKEN || github.token }}
+      - uses: nicoburns/forksync@main
+        with:
+          token: ${{ secrets.FORKSYNC_TOKEN || github.token }}

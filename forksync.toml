@@ -1,0 +1,10 @@
+[upstream]
+url = "https://github.com/rust-windowing/winit"
+
+[[branch]]
+name = "main"
+upstream = "master"
+
+[[branch]]
+name = "v0.31.x"
+upstream = "v0.31.x"
