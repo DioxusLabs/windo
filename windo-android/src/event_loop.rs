@@ -1,16 +1,17 @@
 use std::cell::Cell;
-use std::ffi::{CStr, c_void};
+use std::fmt;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use std::{fmt, ptr};
 
 use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
 use dpi::{PhysicalInsets, PhysicalPosition, PhysicalSize, Position, Size};
+use jni::objects::{JObject, JString};
+use jni::{JavaVM, jni_sig, jni_str};
 use tracing::{debug, trace, warn};
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::{Cursor, CustomCursor, CustomCursorSource};
@@ -1173,113 +1174,38 @@ fn scale_factor(app: &AndroidApp) -> f64 {
 
 /// Reads the initial launch `Intent` data URI via `Activity.getIntent().getDataString()`.
 fn launch_intent_url(app: &AndroidApp) -> Option<String> {
-    struct DetachGuard(*mut jni_sys::JavaVM);
-    impl Drop for DetachGuard {
-        fn drop(&mut self) {
-            unsafe {
-                ((**self.0).v1_2.DetachCurrentThread)(self.0);
-            }
-        }
-    }
-
-    struct LocalRef {
-        env: *mut jni_sys::JNIEnv,
-        obj: jni_sys::jobject,
-    }
-    impl Drop for LocalRef {
-        fn drop(&mut self) {
-            if !self.obj.is_null() {
-                unsafe {
-                    ((**self.env).v1_2.DeleteLocalRef)(self.env, self.obj);
-                }
-            }
-        }
-    }
-
-    unsafe fn clear_exception(env: *mut jni_sys::JNIEnv) -> bool {
-        let fns = unsafe { &(**env).v1_2 };
-        if unsafe { (fns.ExceptionCheck)(env) } {
-            unsafe { (fns.ExceptionClear)(env) };
-            true
-        } else {
-            false
-        }
-    }
-
-    let vm = app.vm_as_ptr() as *mut jni_sys::JavaVM;
-    let activity = app.activity_as_ptr() as jni_sys::jobject;
-    if vm.is_null() || activity.is_null() {
+    let vm_ptr: *mut jni::sys::JavaVM = app.vm_as_ptr().cast();
+    let activity_ptr: jni::sys::jobject = app.activity_as_ptr().cast();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
         return None;
     }
 
-    unsafe {
-        let vm_fns = &(**vm).v1_2;
-        let mut env_ptr: *mut c_void = ptr::null_mut();
-        let status = (vm_fns.GetEnv)(vm, &mut env_ptr, jni_sys::JNI_VERSION_1_6);
-        let _detach_guard = if status == jni_sys::JNI_EDETACHED {
-            let attach_status = (vm_fns.AttachCurrentThread)(vm, &mut env_ptr, ptr::null_mut());
-            if attach_status != jni_sys::JNI_OK {
-                return None;
-            }
-            Some(DetachGuard(vm))
-        } else if status == jni_sys::JNI_OK {
-            None
-        } else {
-            return None;
-        };
-
-        let env = env_ptr as *mut jni_sys::JNIEnv;
-        if env.is_null() {
-            return None;
-        }
-        let env_fns = &(**env).v1_2;
-
-        let activity_cls = LocalRef { env, obj: (env_fns.GetObjectClass)(env, activity) };
-        if activity_cls.obj.is_null() || clear_exception(env) {
-            return None;
-        }
-        let get_intent = (env_fns.GetMethodID)(
-            env,
-            activity_cls.obj,
-            c"getIntent".as_ptr(),
-            c"()Landroid/content/Intent;".as_ptr(),
-        );
-        if get_intent.is_null() || clear_exception(env) {
-            return None;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+        let activity = unsafe { env.as_cast_raw::<JObject<'_>>(&activity_ptr)? };
+        let intent = env
+            .call_method(
+                &*activity,
+                jni_str!("getIntent"),
+                jni_sig!(() -> android.content.Intent),
+                &[],
+            )?
+            .l()?;
+        if intent.is_null() {
+            return Ok(None);
         }
 
-        let intent = LocalRef { env, obj: (env_fns.CallObjectMethod)(env, activity, get_intent) };
-        if intent.obj.is_null() || clear_exception(env) {
-            return None;
+        let data_str = env
+            .call_method(&intent, jni_str!("getDataString"), jni_sig!(() -> java.lang.String), &[])?
+            .l()?;
+        if data_str.is_null() {
+            return Ok(None);
         }
 
-        let intent_cls = LocalRef { env, obj: (env_fns.GetObjectClass)(env, intent.obj) };
-        if intent_cls.obj.is_null() || clear_exception(env) {
-            return None;
-        }
-        let get_data_string = (env_fns.GetMethodID)(
-            env,
-            intent_cls.obj,
-            c"getDataString".as_ptr(),
-            c"()Ljava/lang/String;".as_ptr(),
-        );
-        if get_data_string.is_null() || clear_exception(env) {
-            return None;
-        }
-
-        let data_str =
-            LocalRef { env, obj: (env_fns.CallObjectMethod)(env, intent.obj, get_data_string) };
-        if data_str.obj.is_null() || clear_exception(env) {
-            return None;
-        }
-
-        let chars = (env_fns.GetStringUTFChars)(env, data_str.obj, ptr::null_mut());
-        if chars.is_null() || clear_exception(env) {
-            return None;
-        }
-        let url = CStr::from_ptr(chars).to_string_lossy().into_owned();
-        (env_fns.ReleaseStringUTFChars)(env, data_str.obj, chars);
-
-        (!url.is_empty()).then_some(url)
-    }
+        let data_str = env.cast_local::<JString<'_>>(data_str)?;
+        let url = data_str.try_to_string(env)?;
+        Ok((!url.is_empty()).then_some(url))
+    })
+    .ok()
+    .flatten()
 }
