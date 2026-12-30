@@ -33,7 +33,7 @@
 //! `android:configChanges` in its manifest includes `uiMode`. `ThemeChanged` is only delivered if
 //! it does; otherwise the new view starts out with the new theme.
 //!
-//! This crate implements the `RustView` class itself, so nothing else in the application can. Views
+//! This crate implements the `RustView` class itself, so the application shouldn't. Views
 //! that aren't driven by winit need their own subclass that overrides `newViewPeer`; see
 //! [`android_view::register_view_class`].
 //!
