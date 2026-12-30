@@ -11,11 +11,11 @@ permissions:
   issues: write
 
 jobs:
-  sync:
+  forksync:
     runs-on: ubuntu-latest
     steps:
-      # A PAT or GitHub App token is needed for sync PRs to trigger CI, and for
-      # pushing upstream changes to .github/workflows. GITHUB_TOKEN can do neither.
+      # A PAT or GitHub App token is needed for pushes to trigger CI, and for pushing
+      # upstream changes to .github/workflows. GITHUB_TOKEN can do neither.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -23,3 +23,6 @@ jobs:
       - uses: nicoburns/forksync@main
         with:
           token: ${{ secrets.FORKSYNC_TOKEN || github.token }}
+          # Scheduled runs update the upstream mirror branches. To also rebase/merge each
+          # branch and open a PR (or an issue on conflict), use `sync --push --pr --issue`.
+          args: mirror --push
