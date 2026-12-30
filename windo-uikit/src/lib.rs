@@ -482,8 +482,7 @@ pub enum StatusBarStyle {
 /// [`OpenUrlsStatus::Ignored`][winit_core::application::OpenUrlsStatus::Ignored] if not handled,
 /// queued, or called off the main thread.
 pub fn handle_open_urls(urls: Vec<String>) -> winit_core::application::OpenUrlsStatus {
-    objc2::MainThreadMarker::new().map_or(
-        winit_core::application::OpenUrlsStatus::Ignored,
-        |mtm| app_state::handle_open_urls(mtm, urls),
-    )
+    objc2::MainThreadMarker::new().map_or(winit_core::application::OpenUrlsStatus::Ignored, |mtm| {
+        app_state::handle_open_urls(mtm, urls)
+    })
 }
