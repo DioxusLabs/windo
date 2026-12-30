@@ -48,8 +48,8 @@ define_class!(
                 dyn Fn(*mut NSArray<ProtocolObject<dyn UIUserActivityRestoring>>),
             >,
         ) -> bool {
-            let _entered = debug_span!("application:continueUserActivity:restorationHandler:")
-                .entered();
+            let _entered =
+                debug_span!("application:continueUserActivity:restorationHandler:").entered();
             let browsing_web = unsafe { NSUserActivityTypeBrowsingWeb };
             if &*user_activity.activityType() != browsing_web {
                 false

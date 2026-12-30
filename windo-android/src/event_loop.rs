@@ -1,11 +1,10 @@
 use std::cell::Cell;
 use std::ffi::{CStr, c_void};
-use std::fmt;
 use std::hash::Hash;
-use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::{fmt, ptr};
 
 use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
 use android_activity::{
@@ -1218,8 +1217,7 @@ fn launch_intent_url(app: &AndroidApp) -> Option<String> {
         let mut env_ptr: *mut c_void = ptr::null_mut();
         let status = (vm_fns.GetEnv)(vm, &mut env_ptr, jni_sys::JNI_VERSION_1_6);
         let _detach_guard = if status == jni_sys::JNI_EDETACHED {
-            let attach_status =
-                (vm_fns.AttachCurrentThread)(vm, &mut env_ptr, ptr::null_mut());
+            let attach_status = (vm_fns.AttachCurrentThread)(vm, &mut env_ptr, ptr::null_mut());
             if attach_status != jni_sys::JNI_OK {
                 return None;
             }
