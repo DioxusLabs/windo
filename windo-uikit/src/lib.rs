@@ -114,10 +114,12 @@ mod window;
 
 use std::os::raw::c_void;
 
+use objc2::MainThreadMarker;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use windo_core::monitor::{MonitorHandle, VideoMode};
-use windo_core::window::{PlatformWindowAttributes, Window};
+use winit_core::application::OpenUrlsStatus;
+use winit_core::monitor::{MonitorHandle, VideoMode};
+use winit_core::window::{PlatformWindowAttributes, Window};
 
 pub use self::event_loop::{EventLoop, PlatformSpecificEventLoopAttributes};
 use self::monitor::MonitorHandle as UIKitMonitorHandle;
@@ -476,13 +478,10 @@ pub enum StatusBarStyle {
 /// Forward URLs received by a custom `UIApplicationDelegate` or `UISceneDelegate` into
 /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
 ///
-/// Must be called on the main thread. Returns
-/// [`OpenUrlsStatus::Handled`][winit_core::application::OpenUrlsStatus::Handled] if the
-/// application handler synchronously handled the URLs, or
-/// [`OpenUrlsStatus::Ignored`][winit_core::application::OpenUrlsStatus::Ignored] if not handled,
-/// queued, or called off the main thread.
-pub fn handle_open_urls(urls: Vec<String>) -> winit_core::application::OpenUrlsStatus {
-    objc2::MainThreadMarker::new().map_or(winit_core::application::OpenUrlsStatus::Ignored, |mtm| {
-        app_state::handle_open_urls(mtm, urls)
-    })
+/// Must be called on the main thread. Returns [`OpenUrlsStatus::Handled`] if the application
+/// handler synchronously handled the URLs, or [`OpenUrlsStatus::Ignored`] if not handled, queued,
+/// or called off the main thread.
+pub fn handle_open_urls(urls: Vec<String>) -> OpenUrlsStatus {
+    MainThreadMarker::new()
+        .map_or(OpenUrlsStatus::Ignored, |mtm| app_state::handle_open_urls(mtm, urls))
 }

@@ -89,8 +89,10 @@ mod window_delegate;
 
 use std::os::raw::c_void;
 
+use objc2::MainThreadMarker;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
+use winit_core::application::OpenUrlsStatus;
 #[doc(inline)]
 pub use windo_core::application::macos::ApplicationHandlerExtMacOS;
 use windo_core::event_loop::ActiveEventLoop;
@@ -758,12 +760,11 @@ pub enum BlurMaterial {
 /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
 ///
 /// Must be called on the main thread after the `EventLoop` has been created. Returns
-/// [`OpenUrlsStatus::Handled`][winit_core::application::OpenUrlsStatus::Handled] if the
-/// application handler synchronously handled the URLs, or
-/// [`OpenUrlsStatus::Ignored`][winit_core::application::OpenUrlsStatus::Ignored] if not handled,
-/// queued, or called off the main thread / before `EventLoop` creation.
-pub fn handle_open_urls(urls: Vec<String>) -> winit_core::application::OpenUrlsStatus {
-    objc2::MainThreadMarker::new()
+/// [`OpenUrlsStatus::Handled`] if the application handler synchronously handled the URLs, or
+/// [`OpenUrlsStatus::Ignored`] if not handled, queued, or called off the main thread / before
+/// `EventLoop` creation.
+pub fn handle_open_urls(urls: Vec<String>) -> OpenUrlsStatus {
+    MainThreadMarker::new()
         .and_then(app_state::AppState::try_get)
-        .map_or(winit_core::application::OpenUrlsStatus::Ignored, |state| state.open_urls(urls))
+        .map_or(OpenUrlsStatus::Ignored, |state| state.open_urls(urls))
 }

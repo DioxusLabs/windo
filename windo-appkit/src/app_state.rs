@@ -10,12 +10,12 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_foundation::NSNotification;
-use windo_common::core_foundation::{EventLoopProxy, MainRunLoop};
-use windo_common::event_handler::EventHandler;
-use windo_core::application::ApplicationHandler;
-use windo_core::event::{StartCause, WindowEvent};
-use windo_core::event_loop::ControlFlow;
-use windo_core::window::WindowId;
+use winit_common::core_foundation::{EventLoopProxy, MainRunLoop};
+use winit_common::event_handler::EventHandler;
+use winit_core::application::{ApplicationHandler, OpenUrlsStatus};
+use winit_core::event::{StartCause, WindowEvent};
+use winit_core::event_loop::ControlFlow;
+use winit_core::window::WindowId;
 
 use super::event_loop::{ActiveEventLoop, notify_windows_of_exit, stop_app_immediately};
 use super::menu;
@@ -292,12 +292,7 @@ impl AppState {
         self.run_loop.wake_up();
     }
 
-    pub fn open_urls(
-        self: &Rc<Self>,
-        urls: Vec<String>,
-    ) -> winit_core::application::OpenUrlsStatus {
-        use winit_core::application::OpenUrlsStatus;
-
+    pub fn open_urls(self: &Rc<Self>, urls: Vec<String>) -> OpenUrlsStatus {
         if urls.is_empty() {
             return OpenUrlsStatus::Ignored;
         }

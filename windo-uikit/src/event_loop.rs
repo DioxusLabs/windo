@@ -4,7 +4,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, MainThreadMarker, msg_send};
 use objc2_core_foundation::{CFIndex, CFRunLoopActivity, kCFRunLoopDefaultMode};
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSString};
+use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, ns_string};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDidBecomeActiveNotification,
     UIApplicationDidEnterBackgroundNotification, UIApplicationDidFinishLaunchingNotification,
@@ -389,14 +389,14 @@ impl EventLoopExtNeverReturn for EventLoop {
             // Ensure the delegate class is registered with the Objective-C runtime before
             // `UIApplicationMain` looks it up by name.
             let _ = WinitApplicationDelegate::class();
-            NSString::from_str("WinitApplicationDelegate")
+            ns_string!("WinitApplicationDelegate")
         });
 
         // NOTE: `UIApplicationMain` is _the only way_ to start the event loop on iOS/UIKit, there
         // are no other feasible options. See also:
         // <https://github.com/rust-windowing/winit/pull/4165#issuecomment-2760514167>
         app_state::launch(self.mtm, app, || {
-            UIApplication::main(None, delegate_class_name.as_deref(), self.mtm)
+            UIApplication::main(None, delegate_class_name, self.mtm)
         })
     }
 }

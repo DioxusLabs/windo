@@ -23,18 +23,18 @@ define_class!(
 
     unsafe impl NSApplicationDelegate for WinitApplicationDelegate {
         #[unsafe(method(application:openURLs:))]
-        fn application_open_urls(&self, application: &NSApplication, urls: &NSArray<NSURL>) {
+        fn application_open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
             let _entered = debug_span!("application:openURLs:").entered();
-            let mtm = MainThreadMarker::from(application);
+            let mtm = self.mtm();
             let urls: Vec<String> =
                 urls.iter().filter_map(|url| url.absoluteString().map(|s| s.to_string())).collect();
-            AppState::get(mtm).open_urls(urls);
+            let _ = AppState::get(mtm).open_urls(urls);
         }
 
         #[unsafe(method(application:continueUserActivity:restorationHandler:))]
         fn application_continue_user_activity(
             &self,
-            application: &NSApplication,
+            _application: &NSApplication,
             user_activity: &NSUserActivity,
             _restoration_handler: &DynBlock<
                 dyn Fn(NonNull<NSArray<ProtocolObject<dyn NSUserActivityRestoring>>>),
@@ -50,7 +50,7 @@ define_class!(
                 .and_then(|url| url.absoluteString())
                 .map(|s| s.to_string())
             {
-                let mtm = MainThreadMarker::from(application);
+                let mtm = self.mtm();
                 AppState::get(mtm).open_urls(vec![url]).is_handled()
             } else {
                 false

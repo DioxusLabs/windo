@@ -1,6 +1,6 @@
 use block2::DynBlock;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class};
+use objc2::{MainThreadOnly, define_class};
 use objc2_foundation::{
     NSArray, NSDictionary, NSObject, NSObjectProtocol, NSURL, NSUserActivity,
     NSUserActivityTypeBrowsingWeb,
@@ -26,13 +26,13 @@ define_class!(
         #[unsafe(method(application:openURL:options:))]
         unsafe fn application_open_url_options(
             &self,
-            app: &UIApplication,
+            _app: &UIApplication,
             url: &NSURL,
             _options: &NSDictionary<UIApplicationOpenURLOptionsKey, AnyObject>,
         ) -> bool {
             let _entered = debug_span!("application:openURL:options:").entered();
             if let Some(url) = url.absoluteString().map(|s| s.to_string()) {
-                let mtm = MainThreadMarker::from(app);
+                let mtm = self.mtm();
                 app_state::handle_open_urls(mtm, vec![url]).is_handled()
             } else {
                 false
@@ -42,7 +42,7 @@ define_class!(
         #[unsafe(method(application:continueUserActivity:restorationHandler:))]
         fn application_continue_user_activity(
             &self,
-            application: &UIApplication,
+            _application: &UIApplication,
             user_activity: &NSUserActivity,
             _restoration_handler: &DynBlock<
                 dyn Fn(*mut NSArray<ProtocolObject<dyn UIUserActivityRestoring>>),
@@ -58,7 +58,7 @@ define_class!(
                 .and_then(|url| url.absoluteString())
                 .map(|s| s.to_string())
             {
-                let mtm = MainThreadMarker::from(application);
+                let mtm = self.mtm();
                 app_state::handle_open_urls(mtm, vec![url]).is_handled()
             } else {
                 false

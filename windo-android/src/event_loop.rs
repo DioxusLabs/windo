@@ -194,7 +194,7 @@ impl EventLoop {
         if !self.initial_intent_dispatched {
             self.initial_intent_dispatched = true;
             if let Some(url) = launch_intent_url(&self.android_app) {
-                app.open_urls(&self.window_target, &[url]);
+                let _ = app.open_urls(&self.window_target, &[url]);
             }
         }
 
