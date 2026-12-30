@@ -96,12 +96,12 @@ impl AppState {
         GLOBAL.get(mtm).set(this.clone()).ok().and(Some(this))
     }
 
+    pub fn try_get(mtm: MainThreadMarker) -> Option<Rc<Self>> {
+        GLOBAL.get(mtm).get().cloned()
+    }
+
     pub fn get(mtm: MainThreadMarker) -> Rc<Self> {
-        GLOBAL
-            .get(mtm)
-            .get()
-            .expect("tried to get application state before it was registered")
-            .clone()
+        Self::try_get(mtm).expect("tried to get application state before it was registered")
     }
 
     pub fn with_window_delegate_on_main<F, R>(&self, id: WindowId, func: F) -> Option<R>
@@ -290,6 +290,28 @@ impl AppState {
             pending_redraw.push(window_id);
         }
         self.run_loop.wake_up();
+    }
+
+    pub fn open_urls(self: &Rc<Self>, urls: Vec<String>) -> bool {
+        if urls.is_empty() {
+            return false;
+        }
+        if !self.event_handler.in_use() && self.event_handler.ready() {
+            let mut handled = false;
+            self.with_handler(|app, event_loop| {
+                handled = app.open_urls(event_loop, &urls);
+            });
+            handled
+        } else {
+            tracing::debug!("queuing open_urls since event handler is busy or not yet ready");
+            let this = Rc::clone(self);
+            self.run_loop.queue_closure(move || {
+                this.with_handler(|app, event_loop| {
+                    let _ = app.open_urls(event_loop, &urls);
+                });
+            });
+            false
+        }
     }
 
     #[track_caller]

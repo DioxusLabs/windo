@@ -58,6 +58,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSTextInputContext",
     "NSTrackingArea",
     "NSToolbar",
+    "NSUserActivity",
     "NSView",
     "NSVisualEffectView",
     "NSWindow",
@@ -112,6 +113,7 @@ objc2-foundation = { workspace = true, features = [
     "NSString",
     "NSThread",
     "NSURL",
+    "NSUserActivity",
     "NSValue",
 ] }
 windo-common = { workspace = true, features = [

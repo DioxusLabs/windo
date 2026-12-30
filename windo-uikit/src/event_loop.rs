@@ -4,7 +4,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, MainThreadMarker, msg_send};
 use objc2_core_foundation::{CFIndex, CFRunLoopActivity, kCFRunLoopDefaultMode};
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol};
+use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSString};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDidBecomeActiveNotification,
     UIApplicationDidEnterBackgroundNotification, UIApplicationDidFinishLaunchingNotification,
@@ -27,6 +27,7 @@ use windo_core::event_loop::{
 use windo_core::monitor::MonitorHandle as CoreMonitorHandle;
 use windo_core::window::{Theme, Window as CoreWindow};
 
+use super::app_delegate::WinitApplicationDelegate;
 use super::app_state::{AppState, send_occluded_event_for_all_windows};
 use crate::monitor::MonitorHandle;
 use crate::window::Window;
@@ -124,6 +125,7 @@ impl HasDisplayHandle for OwnedDisplayHandle {
 pub struct EventLoop {
     mtm: MainThreadMarker,
     window_target: ActiveEventLoop,
+    default_delegate: bool,
 
     // Since iOS 9.0, we no longer need to remove the observers before they are deallocated; the
     // system instead cleans it up next time it would have posted a notification to it.
@@ -143,11 +145,21 @@ pub struct EventLoop {
     _events_cleared_observer: MainRunLoopObserver,
 }
 
-#[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub struct PlatformSpecificEventLoopAttributes {}
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct PlatformSpecificEventLoopAttributes {
+    pub default_delegate: bool,
+}
+
+impl Default for PlatformSpecificEventLoopAttributes {
+    fn default() -> Self {
+        Self { default_delegate: true }
+    }
+}
 
 impl EventLoop {
-    pub fn new(_: &PlatformSpecificEventLoopAttributes) -> Result<EventLoop, EventLoopError> {
+    pub fn new(
+        attributes: &PlatformSpecificEventLoopAttributes,
+    ) -> Result<EventLoop, EventLoopError> {
         let mtm = MainThreadMarker::new()
             .expect("On iOS, `EventLoop` must be created on the main thread");
 
@@ -297,6 +309,7 @@ impl EventLoop {
         Ok(EventLoop {
             mtm,
             window_target: ActiveEventLoop { mtm },
+            default_delegate: attributes.default_delegate,
             _did_finish_launching_observer,
             _did_become_active_observer,
             _will_resign_active_observer,
@@ -372,12 +385,18 @@ impl EventLoopExtNeverReturn for EventLoop {
              `EventLoop::run_app` calls `UIApplicationMain` on iOS",
         );
 
-        // We intentionally override neither the application nor the delegate,
-        // to allow the user to do so themselves!
-        //
+        let delegate_class_name = self.default_delegate.then(|| {
+            // Ensure the delegate class is registered with the Objective-C runtime before
+            // `UIApplicationMain` looks it up by name.
+            let _ = WinitApplicationDelegate::class();
+            NSString::from_str("WinitApplicationDelegate")
+        });
+
         // NOTE: `UIApplicationMain` is _the only way_ to start the event loop on iOS/UIKit, there
         // are no other feasible options. See also:
         // <https://github.com/rust-windowing/winit/pull/4165#issuecomment-2760514167>
-        app_state::launch(self.mtm, app, || UIApplication::main(None, None, self.mtm))
+        app_state::launch(self.mtm, app, || {
+            UIApplication::main(None, delegate_class_name.as_deref(), self.mtm)
+        })
     }
 }

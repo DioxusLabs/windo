@@ -441,6 +441,21 @@ impl windo_appkit::EventLoopBuilderExtMacOS for EventLoopBuilder {
         self.platform_specific.activate_ignoring_other_apps = ignore;
         self
     }
+
+    #[inline]
+    fn with_default_delegate(&mut self, enable: bool) -> &mut Self {
+        self.platform_specific.default_delegate = enable;
+        self
+    }
+}
+
+#[cfg(ios_platform)]
+impl winit_uikit::EventLoopBuilderExtIOS for EventLoopBuilder {
+    #[inline]
+    fn with_default_delegate(&mut self, enable: bool) -> &mut Self {
+        self.platform_specific.default_delegate = enable;
+        self
+    }
 }
 
 #[cfg(wayland_platform)]

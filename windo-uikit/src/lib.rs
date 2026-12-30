@@ -93,14 +93,18 @@
 //!
 //! Windo usually handles everything related to the lifecycle events of the application. Sometimes,
 //! though, you might want to access some of the more niche stuff that [the application
-//! delegate][app-delegate] provides. This functionality is not exposed directly in Windo, since it
-//! would increase the API surface by quite a lot. Instead, Windo guarantees that it will not
-//! register an application delegate, so you can set up a custom one in a nib file instead.
+//! delegate][app-delegate] provides. This functionality is not exposed directly in Winit, since it
+//! would increase the API surface by quite a lot. Instead, Winit only installs a minimal default
+//! `UIApplicationDelegate` (to forward
+//! [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls]),
+//! which can be disabled via [`EventLoopBuilderExtIOS::with_default_delegate`] so you can set up a
+//! custom one in a nib file instead.
 //!
 //! [app-delegate]: https://developer.apple.com/documentation/uikit/uiapplicationdelegate?language=objc
 #![cfg(target_vendor = "apple")] // TODO: Remove once `objc2` allows compiling on all platforms
 #![warn(clippy::exhaustive_enums)]
 
+mod app_delegate;
 mod app_state;
 mod event_loop;
 mod monitor;
@@ -118,6 +122,17 @@ use windo_core::window::{PlatformWindowAttributes, Window};
 pub use self::event_loop::{EventLoop, PlatformSpecificEventLoopAttributes};
 use self::monitor::MonitorHandle as UIKitMonitorHandle;
 use self::window::Window as UIKitWindow;
+
+/// Additional methods on `EventLoopBuilder` that are specific to iOS.
+pub trait EventLoopBuilderExtIOS {
+    /// Used to control whether Winit installs a default `UIApplicationDelegate`.
+    ///
+    /// The default delegate forwards URL, deep-link, and file-open events to
+    /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+    ///
+    /// Enabled by default.
+    fn with_default_delegate(&mut self, enable: bool) -> &mut Self;
+}
 
 /// Additional methods on [`Window`] that are specific to iOS.
 pub trait WindowExtIOS {
@@ -456,4 +471,13 @@ pub enum StatusBarStyle {
     Default,
     LightContent,
     DarkContent,
+}
+
+/// Forward URLs received by a custom `UIApplicationDelegate` or `UISceneDelegate` into
+/// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+///
+/// Must be called on the main thread. Returns `true` if the application handler synchronously
+/// handled the URLs, or `false` if not handled, queued, or called off the main thread.
+pub fn handle_open_urls(urls: Vec<String>) -> bool {
+    objc2::MainThreadMarker::new().is_some_and(|mtm| app_state::handle_open_urls(mtm, urls))
 }

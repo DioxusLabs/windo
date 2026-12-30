@@ -14,8 +14,11 @@
 //!
 //! [reopen]: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/1428638-applicationshouldhandlereopen?language=objc
 //!
-//! Instead, Windo guarantees that it will not register an application delegate, so the solution is
-//! to register your own application delegate, as outlined in the following example (see
+//! Instead, Winit only installs a minimal default `NSApplicationDelegate` (to forward
+//! [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls]) when
+//! no delegate is set, which can be disabled via
+//! [`EventLoopBuilderExtMacOS::with_default_delegate`] or replaced directly via
+//! `NSApplication::setDelegate`, as outlined in the following example (see
 //! `objc2-app-kit` for more detailed information).
 //! ```
 //! use objc2::rc::Retained;
@@ -70,6 +73,7 @@
 mod util;
 
 mod app;
+mod app_delegate;
 mod app_state;
 mod cursor;
 mod data_transfer;
@@ -605,6 +609,15 @@ pub trait EventLoopBuilderExtMacOS {
     ///
     /// The default behavior is to ignore other applications and activate when launched.
     fn with_activate_ignoring_other_apps(&mut self, ignore: bool) -> &mut Self;
+
+    /// Used to control whether Winit installs a default `NSApplicationDelegate` when none is
+    /// already set.
+    ///
+    /// The default delegate forwards URL, deep-link, and file-open events to
+    /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+    ///
+    /// Enabled by default.
+    fn with_default_delegate(&mut self, enable: bool) -> &mut Self;
 }
 
 /// Additional methods on [`MonitorHandle`] that are specific to MacOS.
@@ -739,4 +752,16 @@ pub enum BlurMaterial {
     /// Tints heavily towards the window's background colour, which can leave the blur barely
     /// visible over light content.
     UnderWindowBackground,
+}
+
+/// Forward URLs received by a custom `NSApplicationDelegate` into
+/// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+///
+/// Must be called on the main thread after the `EventLoop` has been created. Returns `true` if
+/// the application handler synchronously handled the URLs, or `false` if not handled, queued, or
+/// called off the main thread / before `EventLoop` creation.
+pub fn handle_open_urls(urls: Vec<String>) -> bool {
+    objc2::MainThreadMarker::new()
+        .and_then(app_state::AppState::try_get)
+        .is_some_and(|state| state.open_urls(urls))
 }

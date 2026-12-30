@@ -1,6 +1,8 @@
 use std::cell::Cell;
+use std::ffi::{CStr, c_void};
 use std::fmt;
 use std::hash::Hash;
+use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -117,6 +119,7 @@ pub struct EventLoop {
     primary_pointer: Option<FingerId>,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    initial_intent_dispatched: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -168,6 +171,7 @@ impl EventLoop {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            initial_intent_dispatched: false,
         })
     }
 
@@ -187,6 +191,13 @@ impl EventLoop {
         let mut resized = false;
 
         app.new_events(&self.window_target, cause);
+
+        if !self.initial_intent_dispatched {
+            self.initial_intent_dispatched = true;
+            if let Some(url) = launch_intent_url(&self.android_app) {
+                app.open_urls(&self.window_target, &[url]);
+            }
+        }
 
         if let Some(event) = main_event {
             trace!("Handling main event {:?}", event);
@@ -1159,4 +1170,118 @@ fn screen_size(app: &AndroidApp) -> PhysicalSize<u32> {
 
 fn scale_factor(app: &AndroidApp) -> f64 {
     app.config().density().map(|dpi| dpi as f64 / 160.0).unwrap_or(1.0)
+}
+
+/// Reads the initial launch `Intent` data URI via `Activity.getIntent().getDataString()`.
+fn launch_intent_url(app: &AndroidApp) -> Option<String> {
+    struct DetachGuard(*mut jni_sys::JavaVM);
+    impl Drop for DetachGuard {
+        fn drop(&mut self) {
+            unsafe {
+                ((**self.0).v1_2.DetachCurrentThread)(self.0);
+            }
+        }
+    }
+
+    struct LocalRef {
+        env: *mut jni_sys::JNIEnv,
+        obj: jni_sys::jobject,
+    }
+    impl Drop for LocalRef {
+        fn drop(&mut self) {
+            if !self.obj.is_null() {
+                unsafe {
+                    ((**self.env).v1_2.DeleteLocalRef)(self.env, self.obj);
+                }
+            }
+        }
+    }
+
+    unsafe fn clear_exception(env: *mut jni_sys::JNIEnv) -> bool {
+        let fns = unsafe { &(**env).v1_2 };
+        if unsafe { (fns.ExceptionCheck)(env) } {
+            unsafe { (fns.ExceptionClear)(env) };
+            true
+        } else {
+            false
+        }
+    }
+
+    let vm = app.vm_as_ptr() as *mut jni_sys::JavaVM;
+    let activity = app.activity_as_ptr() as jni_sys::jobject;
+    if vm.is_null() || activity.is_null() {
+        return None;
+    }
+
+    unsafe {
+        let vm_fns = &(**vm).v1_2;
+        let mut env_ptr: *mut c_void = ptr::null_mut();
+        let status = (vm_fns.GetEnv)(vm, &mut env_ptr, jni_sys::JNI_VERSION_1_6);
+        let _detach_guard = if status == jni_sys::JNI_EDETACHED {
+            let attach_status =
+                (vm_fns.AttachCurrentThread)(vm, &mut env_ptr, ptr::null_mut());
+            if attach_status != jni_sys::JNI_OK {
+                return None;
+            }
+            Some(DetachGuard(vm))
+        } else if status == jni_sys::JNI_OK {
+            None
+        } else {
+            return None;
+        };
+
+        let env = env_ptr as *mut jni_sys::JNIEnv;
+        if env.is_null() {
+            return None;
+        }
+        let env_fns = &(**env).v1_2;
+
+        let activity_cls = LocalRef { env, obj: (env_fns.GetObjectClass)(env, activity) };
+        if activity_cls.obj.is_null() || clear_exception(env) {
+            return None;
+        }
+        let get_intent = (env_fns.GetMethodID)(
+            env,
+            activity_cls.obj,
+            c"getIntent".as_ptr(),
+            c"()Landroid/content/Intent;".as_ptr(),
+        );
+        if get_intent.is_null() || clear_exception(env) {
+            return None;
+        }
+
+        let intent = LocalRef { env, obj: (env_fns.CallObjectMethod)(env, activity, get_intent) };
+        if intent.obj.is_null() || clear_exception(env) {
+            return None;
+        }
+
+        let intent_cls = LocalRef { env, obj: (env_fns.GetObjectClass)(env, intent.obj) };
+        if intent_cls.obj.is_null() || clear_exception(env) {
+            return None;
+        }
+        let get_data_string = (env_fns.GetMethodID)(
+            env,
+            intent_cls.obj,
+            c"getDataString".as_ptr(),
+            c"()Ljava/lang/String;".as_ptr(),
+        );
+        if get_data_string.is_null() || clear_exception(env) {
+            return None;
+        }
+
+        let data_str =
+            LocalRef { env, obj: (env_fns.CallObjectMethod)(env, intent.obj, get_data_string) };
+        if data_str.obj.is_null() || clear_exception(env) {
+            return None;
+        }
+
+        let chars = (env_fns.GetStringUTFChars)(env, data_str.obj, ptr::null_mut());
+        if chars.is_null() || clear_exception(env) {
+            return None;
+        }
+        let url = CStr::from_ptr(chars).to_string_lossy().into_owned();
+        (env_fns.ReleaseStringUTFChars)(env, data_str.obj, chars);
+
+        (!url.is_empty()).then_some(url)
+    }
 }

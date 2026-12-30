@@ -50,6 +50,7 @@ fn get_handler(mtm: MainThreadMarker) -> &'static EventHandler {
 pub(crate) enum EventWrapper {
     Window { window_id: WindowId, event: WindowEvent },
     ScaleFactorChanged(ScaleFactorChanged),
+    OpenUrls(Vec<String>),
 }
 
 #[derive(Debug)]
@@ -431,6 +432,30 @@ pub(crate) fn handle_memory_warning(mtm: MainThreadMarker) {
     handle_nonuser_events(mtm, []);
 }
 
+pub(crate) fn handle_open_urls(mtm: MainThreadMarker, urls: Vec<String>) -> bool {
+    if urls.is_empty() {
+        return false;
+    }
+    let this = AppState::get(mtm);
+    if this.has_terminated() {
+        return false;
+    }
+    if get_handler(mtm).ready() {
+        let mut handled = false;
+        get_handler(mtm).handle(|app| {
+            handled = app.open_urls(&ActiveEventLoop { mtm }, &urls);
+        });
+        handle_nonuser_events(mtm, []);
+        handled
+    } else {
+        tracing::debug!("queuing open_urls since event handler is busy");
+        let mut queued_events = this.queued_events.take();
+        queued_events.push(EventWrapper::OpenUrls(urls));
+        this.queued_events.set(queued_events);
+        false
+    }
+}
+
 pub(crate) fn terminated(application: &UIApplication) {
     let mtm = MainThreadMarker::from(application);
 
@@ -452,6 +477,11 @@ fn handle_wrapped_event(mtm: MainThreadMarker, event: EventWrapper) {
         EventWrapper::Window { window_id, event } => get_handler(mtm)
             .handle(|app| app.window_event(&ActiveEventLoop { mtm }, window_id, event)),
         EventWrapper::ScaleFactorChanged(event) => handle_hidpi_proxy(mtm, event),
+        EventWrapper::OpenUrls(urls) => {
+            get_handler(mtm).handle(|app| {
+                let _ = app.open_urls(&ActiveEventLoop { mtm }, &urls);
+            });
+        },
     }
 }
 

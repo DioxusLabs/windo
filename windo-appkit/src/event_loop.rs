@@ -41,6 +41,7 @@ use windo_core::monitor::MonitorHandle as CoreMonitorHandle;
 use windo_core::window::{Theme, WindowId};
 
 use super::app::override_send_event;
+use super::app_delegate::WinitApplicationDelegate;
 use super::app_state::AppState;
 use super::cursor::CustomCursor;
 use super::event::dummy_event;
@@ -396,6 +397,7 @@ pub struct EventLoop {
     app_state: Rc<AppState>,
 
     window_target: ActiveEventLoop,
+    _app_delegate: Option<Retained<WinitApplicationDelegate>>,
 
     // Since macOS 10.11, we no longer need to remove the observers before they are deallocated;
     // the system instead cleans it up next time it would have posted a notification to it.
@@ -414,11 +416,17 @@ pub struct PlatformSpecificEventLoopAttributes {
     pub activation_policy: Option<ActivationPolicy>,
     pub default_menu: bool,
     pub activate_ignoring_other_apps: bool,
+    pub default_delegate: bool,
 }
 
 impl Default for PlatformSpecificEventLoopAttributes {
     fn default() -> Self {
-        Self { activation_policy: None, default_menu: true, activate_ignoring_other_apps: true }
+        Self {
+            activation_policy: None,
+            default_menu: true,
+            activate_ignoring_other_apps: true,
+            default_delegate: true,
+        }
     }
 }
 
@@ -444,6 +452,16 @@ impl EventLoop {
 
         // Initialize the application (if it has not already been).
         let app = NSApplication::sharedApplication(mtm);
+
+        // Install a default application delegate to forward `open_urls` events if the user hasn't
+        // already installed one and hasn't opted out.
+        let _app_delegate = if attributes.default_delegate && app.delegate().is_none() {
+            let delegate = WinitApplicationDelegate::new(mtm);
+            app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            Some(delegate)
+        } else {
+            None
+        };
 
         // Override `sendEvent:` on the application to forward to our application state.
         override_send_event(&app);
@@ -513,6 +531,7 @@ impl EventLoop {
             app,
             app_state: app_state.clone(),
             window_target: ActiveEventLoop { app_state, mtm },
+            _app_delegate,
             _did_finish_launching_observer,
             _will_terminate_observer,
             _tracing_observers,

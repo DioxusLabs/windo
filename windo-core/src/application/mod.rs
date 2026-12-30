@@ -336,6 +336,52 @@ pub trait ApplicationHandler {
         let _ = event_loop;
     }
 
+    /// Emitted when the OS asks the application to open one or more URLs or files.
+    ///
+    /// This covers custom URL schemes (deep links), Universal Links / App Links, and file-open
+    /// requests (delivered as `file://` or `content://` URIs).
+    ///
+    /// Return `true` if the application handled the URLs, or `false` if it did not.
+    ///
+    /// ## Lifecycle
+    ///
+    /// On cold launch, this method may be invoked **before** [`can_create_surfaces()`] (and before
+    /// any windows exist). Applications that need a window or render surface to display the opened
+    /// URL should store the URLs and process them once [`can_create_surfaces()`] has been called.
+    ///
+    /// ## Platform-specific
+    ///
+    /// ### macOS
+    ///
+    /// Driven by [`application:openURLs:`] (for custom URL schemes and `file://` URLs; the return
+    /// value is ignored by AppKit) and [`application:continueUserActivity:restorationHandler:`]
+    /// (for Universal Links with `NSUserActivityTypeBrowsingWeb`; returning `false` lets macOS
+    /// fall back to the default browser).
+    ///
+    /// ### iOS
+    ///
+    /// Driven by [`application:openURL:options:`] and
+    /// [`application:continueUserActivity:restorationHandler:`].
+    ///
+    /// ### Android
+    ///
+    /// Driven by the launch `Intent` data URI (`Activity.getIntent().getDataString()`). File URIs
+    /// on Android are typically `content://` URIs rather than filesystem paths.
+    ///
+    /// ### Others
+    ///
+    /// - **Orbital / Wayland / Web / Windows / X11:** Unsupported. On Windows and Linux, URL and
+    ///   file-open activations are passed via command-line arguments (`std::env::args`).
+    ///
+    /// [`can_create_surfaces()`]: Self::can_create_surfaces()
+    /// [`application:openURLs:`]: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/application(_:open:)?language=objc
+    /// [`application:continueUserActivity:restorationHandler:`]: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/application(_:continue:restorationhandler:)?language=objc
+    /// [`application:openURL:options:`]: https://developer.apple.com/documentation/uikit/uiapplicationdelegate/application(_:open:options:)?language=objc
+    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> bool {
+        let _ = (event_loop, urls);
+        false
+    }
+
     /// The macOS-specific handler.
     ///
     /// The return value from this should not change at runtime.
@@ -408,6 +454,11 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for &mut A {
     }
 
     #[inline]
+    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> bool {
+        (**self).open_urls(event_loop, urls)
+    }
+
+    #[inline]
     fn macos_handler(&mut self) -> Option<&mut dyn macos::ApplicationHandlerExtMacOS> {
         (**self).macos_handler()
     }
@@ -473,6 +524,11 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for Box<A> {
     #[inline]
     fn memory_warning(&mut self, event_loop: &dyn ActiveEventLoop) {
         (**self).memory_warning(event_loop);
+    }
+
+    #[inline]
+    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> bool {
+        (**self).open_urls(event_loop, urls)
     }
 
     #[inline]
