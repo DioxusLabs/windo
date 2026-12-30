@@ -11,9 +11,9 @@
 //!
 //! # Usage
 //!
-//! Put a `RustView` (`org.linebender.android.rustview.RustView`, from `android-view`'s Java library)
-//! in an activity that has loaded your native library. Creating the view calls your `main`, which
-//! takes the view's event loop and registers the application:
+//! Put a `RustView` (`org.linebender.android.rustview.RustView`, from `android-view`'s Java
+//! library) in an activity that has loaded your native library. Creating the view calls your
+//! `main`, which takes the view's event loop and registers the application:
 //!
 //! ```ignore
 //! fn main() {
