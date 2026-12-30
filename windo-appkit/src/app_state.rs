@@ -292,16 +292,21 @@ impl AppState {
         self.run_loop.wake_up();
     }
 
-    pub fn open_urls(self: &Rc<Self>, urls: Vec<String>) -> bool {
+    pub fn open_urls(
+        self: &Rc<Self>,
+        urls: Vec<String>,
+    ) -> winit_core::application::OpenUrlsStatus {
+        use winit_core::application::OpenUrlsStatus;
+
         if urls.is_empty() {
-            return false;
+            return OpenUrlsStatus::Ignored;
         }
         if !self.event_handler.in_use() && self.event_handler.ready() {
-            let mut handled = false;
+            let mut status = OpenUrlsStatus::Ignored;
             self.with_handler(|app, event_loop| {
-                handled = app.open_urls(event_loop, &urls);
+                status = app.open_urls(event_loop, &urls);
             });
-            handled
+            status
         } else {
             tracing::debug!("queuing open_urls since event handler is busy or not yet ready");
             let this = Rc::clone(self);
@@ -310,7 +315,7 @@ impl AppState {
                     let _ = app.open_urls(event_loop, &urls);
                 });
             });
-            false
+            OpenUrlsStatus::Ignored
         }
     }
 

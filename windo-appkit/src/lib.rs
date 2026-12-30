@@ -757,11 +757,13 @@ pub enum BlurMaterial {
 /// Forward URLs received by a custom `NSApplicationDelegate` into
 /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
 ///
-/// Must be called on the main thread after the `EventLoop` has been created. Returns `true` if
-/// the application handler synchronously handled the URLs, or `false` if not handled, queued, or
-/// called off the main thread / before `EventLoop` creation.
-pub fn handle_open_urls(urls: Vec<String>) -> bool {
+/// Must be called on the main thread after the `EventLoop` has been created. Returns
+/// [`OpenUrlsStatus::Handled`][winit_core::application::OpenUrlsStatus::Handled] if the
+/// application handler synchronously handled the URLs, or
+/// [`OpenUrlsStatus::Ignored`][winit_core::application::OpenUrlsStatus::Ignored] if not handled,
+/// queued, or called off the main thread / before `EventLoop` creation.
+pub fn handle_open_urls(urls: Vec<String>) -> winit_core::application::OpenUrlsStatus {
     objc2::MainThreadMarker::new()
         .and_then(app_state::AppState::try_get)
-        .is_some_and(|state| state.open_urls(urls))
+        .map_or(winit_core::application::OpenUrlsStatus::Ignored, |state| state.open_urls(urls))
 }

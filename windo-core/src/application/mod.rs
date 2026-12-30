@@ -6,6 +6,29 @@ use crate::window::WindowId;
 
 pub mod macos;
 
+/// The result returned from [`ApplicationHandler::open_urls`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum OpenUrlsStatus {
+    /// The application handled the opened URLs.
+    Handled,
+    /// The application did not handle the opened URLs.
+    ///
+    /// On platforms whose OS callback accepts a boolean response (such as macOS/iOS Universal
+    /// Links via `continueUserActivity:`), returning `Ignored` allows the OS to fall back to the
+    /// default handler (e.g. opening the URL in the default browser).
+    #[default]
+    Ignored,
+}
+
+impl OpenUrlsStatus {
+    /// Returns `true` if the status is [`OpenUrlsStatus::Handled`].
+    #[inline]
+    pub fn is_handled(self) -> bool {
+        matches!(self, Self::Handled)
+    }
+}
+
 /// The handler of application-level events.
 pub trait ApplicationHandler {
     /// Emitted when new events arrive from the OS to be processed.
@@ -341,7 +364,8 @@ pub trait ApplicationHandler {
     /// This covers custom URL schemes (deep links), Universal Links / App Links, and file-open
     /// requests (delivered as `file://` or `content://` URIs).
     ///
-    /// Return `true` if the application handled the URLs, or `false` if it did not.
+    /// Return [`OpenUrlsStatus::Handled`] if the application handled the URLs, or
+    /// [`OpenUrlsStatus::Ignored`] if it did not.
     ///
     /// ## Lifecycle
     ///
@@ -355,8 +379,8 @@ pub trait ApplicationHandler {
     ///
     /// Driven by [`application:openURLs:`] (for custom URL schemes and `file://` URLs; the return
     /// value is ignored by AppKit) and [`application:continueUserActivity:restorationHandler:`]
-    /// (for Universal Links with `NSUserActivityTypeBrowsingWeb`; returning `false` lets macOS
-    /// fall back to the default browser).
+    /// (for Universal Links with `NSUserActivityTypeBrowsingWeb`; returning
+    /// [`OpenUrlsStatus::Ignored`] lets macOS fall back to the default browser).
     ///
     /// ### iOS
     ///
@@ -377,9 +401,9 @@ pub trait ApplicationHandler {
     /// [`application:openURLs:`]: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/application(_:open:)?language=objc
     /// [`application:continueUserActivity:restorationHandler:`]: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/application(_:continue:restorationhandler:)?language=objc
     /// [`application:openURL:options:`]: https://developer.apple.com/documentation/uikit/uiapplicationdelegate/application(_:open:options:)?language=objc
-    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> bool {
+    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> OpenUrlsStatus {
         let _ = (event_loop, urls);
-        false
+        OpenUrlsStatus::Ignored
     }
 
     /// The macOS-specific handler.
@@ -454,7 +478,7 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for &mut A {
     }
 
     #[inline]
-    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> bool {
+    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> OpenUrlsStatus {
         (**self).open_urls(event_loop, urls)
     }
 
@@ -527,7 +551,7 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for Box<A> {
     }
 
     #[inline]
-    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> bool {
+    fn open_urls(&mut self, event_loop: &dyn ActiveEventLoop, urls: &[String]) -> OpenUrlsStatus {
         (**self).open_urls(event_loop, urls)
     }
 

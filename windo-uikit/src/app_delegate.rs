@@ -33,7 +33,7 @@ define_class!(
             let _entered = debug_span!("application:openURL:options:").entered();
             if let Some(url) = url.absoluteString().map(|s| s.to_string()) {
                 let mtm = MainThreadMarker::from(app);
-                app_state::handle_open_urls(mtm, vec![url])
+                app_state::handle_open_urls(mtm, vec![url]).is_handled()
             } else {
                 false
             }
@@ -59,7 +59,7 @@ define_class!(
                 .map(|s| s.to_string())
             {
                 let mtm = MainThreadMarker::from(application);
-                app_state::handle_open_urls(mtm, vec![url])
+                app_state::handle_open_urls(mtm, vec![url]).is_handled()
             } else {
                 false
             }

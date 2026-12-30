@@ -51,7 +51,7 @@ define_class!(
                 .map(|s| s.to_string())
             {
                 let mtm = MainThreadMarker::from(application);
-                AppState::get(mtm).open_urls(vec![url])
+                AppState::get(mtm).open_urls(vec![url]).is_handled()
             } else {
                 false
             }

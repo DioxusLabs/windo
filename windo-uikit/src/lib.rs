@@ -476,8 +476,14 @@ pub enum StatusBarStyle {
 /// Forward URLs received by a custom `UIApplicationDelegate` or `UISceneDelegate` into
 /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
 ///
-/// Must be called on the main thread. Returns `true` if the application handler synchronously
-/// handled the URLs, or `false` if not handled, queued, or called off the main thread.
-pub fn handle_open_urls(urls: Vec<String>) -> bool {
-    objc2::MainThreadMarker::new().is_some_and(|mtm| app_state::handle_open_urls(mtm, urls))
+/// Must be called on the main thread. Returns
+/// [`OpenUrlsStatus::Handled`][winit_core::application::OpenUrlsStatus::Handled] if the
+/// application handler synchronously handled the URLs, or
+/// [`OpenUrlsStatus::Ignored`][winit_core::application::OpenUrlsStatus::Ignored] if not handled,
+/// queued, or called off the main thread.
+pub fn handle_open_urls(urls: Vec<String>) -> winit_core::application::OpenUrlsStatus {
+    objc2::MainThreadMarker::new().map_or(
+        winit_core::application::OpenUrlsStatus::Ignored,
+        |mtm| app_state::handle_open_urls(mtm, urls),
+    )
 }

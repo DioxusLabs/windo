@@ -432,27 +432,32 @@ pub(crate) fn handle_memory_warning(mtm: MainThreadMarker) {
     handle_nonuser_events(mtm, []);
 }
 
-pub(crate) fn handle_open_urls(mtm: MainThreadMarker, urls: Vec<String>) -> bool {
+pub(crate) fn handle_open_urls(
+    mtm: MainThreadMarker,
+    urls: Vec<String>,
+) -> winit_core::application::OpenUrlsStatus {
+    use winit_core::application::OpenUrlsStatus;
+
     if urls.is_empty() {
-        return false;
+        return OpenUrlsStatus::Ignored;
     }
     let this = AppState::get(mtm);
     if this.has_terminated() {
-        return false;
+        return OpenUrlsStatus::Ignored;
     }
     if get_handler(mtm).ready() {
-        let mut handled = false;
+        let mut status = OpenUrlsStatus::Ignored;
         get_handler(mtm).handle(|app| {
-            handled = app.open_urls(&ActiveEventLoop { mtm }, &urls);
+            status = app.open_urls(&ActiveEventLoop { mtm }, &urls);
         });
         handle_nonuser_events(mtm, []);
-        handled
+        status
     } else {
         tracing::debug!("queuing open_urls since event handler is busy");
         let mut queued_events = this.queued_events.take();
         queued_events.push(EventWrapper::OpenUrls(urls));
         this.queued_events.set(queued_events);
-        false
+        OpenUrlsStatus::Ignored
     }
 }
 
