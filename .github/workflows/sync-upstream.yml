@@ -15,12 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 1
-      # Winit's workflows are filtered out so that they can't run here, and because GITHUB_TOKEN
-      # isn't allowed to push changes to them.
+          fetch-depth: 0
       - run: |
-          curl -fsSLO https://raw.githubusercontent.com/newren/git-filter-repo/v2.38.0/git-filter-repo
-          git clone --bare --single-branch --no-tags --branch master https://github.com/rust-windowing/winit _filtered
-          (cd _filtered && python3 ../git-filter-repo --force --invert-paths --path .github/workflows)
-          git fetch --no-tags ./_filtered master
-          git push --force origin FETCH_HEAD:refs/heads/upstream
+          ./scripts/sync.sh
+          git push --force origin upstream
