@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use android_view::ViewHandle;
@@ -12,13 +12,19 @@ use winit_core::window::{
     ResizeDirection, Theme, Window as CoreWindow, WindowButtons, WindowId, WindowLevel,
 };
 
-/// A view is a single window.
-pub(crate) const GLOBAL_WINDOW: WindowId = WindowId::from_raw(0);
+/// Allocates the ID of a view's window: unique in the process and never reused, as one process
+/// can host several views, each with its own event loop.
+fn next_window_id() -> WindowId {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    WindowId::from_raw(NEXT.fetch_add(1, Ordering::Relaxed))
+}
 
 /// State shared between the view peer (UI thread) and `Window` / `EventLoopProxy` handles, which
 /// winit requires to be `Send + Sync`.
 #[derive(Debug)]
 pub(crate) struct Shared {
+    /// A view is a single window.
+    pub(crate) id: WindowId,
     pub(crate) view: ViewHandle,
     pub(crate) state: Mutex<State>,
     /// Set by `EventLoopProxy::wake_up`.
@@ -56,6 +62,7 @@ pub(crate) struct Requests {
 impl Shared {
     pub(crate) fn new(view: ViewHandle, scale_factor: f64, theme: Option<Theme>) -> Self {
         Self {
+            id: next_window_id(),
             view,
             state: Mutex::new(State {
                 native_window: None,
@@ -124,7 +131,7 @@ impl CoreWindow for Window {
     }
 
     fn id(&self) -> WindowId {
-        GLOBAL_WINDOW
+        self.shared.id
     }
 
     fn primary_monitor(&self) -> Option<CoreMonitorHandle> {

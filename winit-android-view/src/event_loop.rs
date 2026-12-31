@@ -28,7 +28,7 @@ use winit_core::monitor::MonitorHandle as CoreMonitorHandle;
 use winit_core::window::{self, Theme, Window as CoreWindow, WindowAttributes};
 
 use crate::keycodes::{self, KeyMapChar};
-use crate::window::{GLOBAL_WINDOW, Requests, Shared, Window};
+use crate::window::{Requests, Shared, Window};
 use crate::{OurHandler, Plain};
 
 /// `View.VISIBLE`
@@ -548,7 +548,7 @@ impl Peer {
             if changed {
                 app.window_event(
                     &this.active,
-                    GLOBAL_WINDOW,
+                    this.active.shared.id,
                     event::WindowEvent::Focused(has_focus),
                 );
             }
@@ -575,14 +575,18 @@ impl Peer {
             scale_factor,
             surface_size_writer: SurfaceSizeWriter::new(Arc::downgrade(&new_surface_size)),
         };
-        app.window_event(&self.active, GLOBAL_WINDOW, event);
+        app.window_event(&self.active, self.active.shared.id, event);
     }
 
     fn update_theme(&mut self, app: &mut dyn ApplicationHandler, theme: Option<Theme>) {
         let previous =
             std::mem::replace(&mut self.active.shared.state.lock().unwrap().theme, theme);
         if let Some(theme) = theme.filter(|_| theme != previous) {
-            app.window_event(&self.active, GLOBAL_WINDOW, event::WindowEvent::ThemeChanged(theme));
+            app.window_event(
+                &self.active,
+                self.active.shared.id,
+                event::WindowEvent::ThemeChanged(theme),
+            );
         }
     }
 
@@ -627,7 +631,7 @@ impl Peer {
         };
 
         self.iteration(ctx, |this, _ctx, app| {
-            app.window_event(&this.active, GLOBAL_WINDOW, event);
+            app.window_event(&this.active, this.active.shared.id, event);
         });
         true
     }
@@ -793,7 +797,7 @@ impl ViewPeer for Peer {
         }
         self.iteration(ctx, |this, _ctx, app| {
             for event in events {
-                app.window_event(&this.active, GLOBAL_WINDOW, event);
+                app.window_event(&this.active, this.active.shared.id, event);
             }
         });
         true
@@ -889,7 +893,7 @@ impl ViewPeer for Peer {
             // `surfaceChanged` is always called at least once after `surfaceCreated`, so the
             // application always gets an initial size and redraw.
             let event = event::WindowEvent::SurfaceResized(surface_size);
-            app.window_event(&this.active, GLOBAL_WINDOW, event);
+            app.window_event(&this.active, this.active.shared.id, event);
             this.pending_redraw = true;
         });
     }
@@ -915,7 +919,7 @@ impl ViewPeer for Peer {
             if this.pending_redraw && this.has_surface {
                 this.pending_redraw = false;
                 let event = event::WindowEvent::RedrawRequested;
-                app.window_event(&this.active, GLOBAL_WINDOW, event);
+                app.window_event(&this.active, this.active.shared.id, event);
             }
         });
     }

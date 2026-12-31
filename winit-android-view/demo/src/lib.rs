@@ -265,6 +265,7 @@ impl ApplicationHandler for App {
             None => {
                 let window: Arc<dyn Window> =
                     Arc::from(event_loop.create_window(WindowAttributes::default()).unwrap());
+                log::info!("created window {:?}", window.id());
                 self.window = Some(window.clone());
                 window
             },
@@ -292,9 +293,13 @@ impl ApplicationHandler for App {
     fn window_event(
         &mut self,
         _event_loop: &dyn ActiveEventLoop,
-        _window_id: WindowId,
+        window_id: WindowId,
         event: WindowEvent,
     ) {
+        if self.window.as_ref().is_some_and(|window| window.id() != window_id) {
+            log::warn!("event for unknown window {window_id:?}: {event:?}");
+            return;
+        }
         match event {
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::SurfaceResized(size) => {
