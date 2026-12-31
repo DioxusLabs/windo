@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: sync.sh
-# Points the local `upstream` branch at winit's latest `master`, filtered according to upstream.paths.
+# Points the local `upstream` branch at winit's latest `master`, minus the paths we filter out.
 set -eu
 
 cd -- "$(git rev-parse --show-toplevel)"
@@ -45,8 +45,10 @@ step Filtering winit
 cleanup
 trap cleanup EXIT
 git worktree add --quiet --no-track -b _filtered "$worktree" refs/remotes/winit/master
+# Winit's workflows are filtered out so that they can't run here, and because GITHUB_TOKEN isn't
+# allowed to push changes to them.
 (cd "$worktree" && git filter-repo --force --refs refs/heads/_filtered \
-    --invert-paths --paths-from-file "$root/upstream.paths")
+    --invert-paths --path .github/workflows)
 
 step Updating upstream branch
 git branch --no-track -f upstream _filtered
