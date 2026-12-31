@@ -1,0 +1,24 @@
+name: Sync upstream with winit
+
+on:
+  schedule:
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          # A deploy key with write access. Without it the checkout falls back to GITHUB_TOKEN,
+          # which GitHub doesn't allow to push new changes to `.github/workflows`.
+          ssh-key: ${{ secrets.UPSTREAM_SYNC_DEPLOY_KEY }}
+      - run: |
+          git fetch --no-tags https://github.com/rust-windowing/winit master
+          git push --force origin FETCH_HEAD:refs/heads/upstream
