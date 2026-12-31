@@ -4,7 +4,7 @@ This file documents the process of syncing this repository with upstream
 [winit](https://github.com/rust-windowing/winit).
 
 - `upstream` is winit's `master` with its history filtered according to
-  `winit.paths`: `.github/workflows` is removed, and the `winit*` directories
+  `upstream.paths`: `.github/workflows` is removed, and the `winit*` directories
   are renamed to `windo*`. Its commit hashes therefore differ from winit's.
 - `main` is our own commits, rebased on top of `upstream`.
 
