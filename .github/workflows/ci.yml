@@ -55,7 +55,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only the MSRV is tested, to keep the number of jobs down.
+        # Only the MSRV is tested, to keep the number of jobs down. Jobs that require
+        # nightly are added in `include`.
         toolchain: ['1.88']
         platform:
           # Note: Make sure that we test all the `docs.rs` targets defined in Cargo.toml!
@@ -74,6 +75,17 @@ jobs:
           - { name: 'iOS x86_64',         target: x86_64-apple-ios,         os: macos-latest,    }
           - { name: 'iOS Aarch64',        target: aarch64-apple-ios,        os: macos-latest,    }
           - { name: 'Web',                target: wasm32-unknown-unknown,   os: ubuntu-latest,   }
+        include:
+          - toolchain: 'nightly'
+            platform: {
+              name:         'Web Atomic',
+              target:       wasm32-unknown-unknown,
+              os:           ubuntu-latest,
+              options:      '-Zbuild-std=panic_abort,std',
+              test-options: -Zdoctest-xcompile,
+              rustflags:    '-Ctarget-feature=+atomics,+bulk-memory',
+              components:   rust-src,
+            }
 
     env:
       # Set more verbose terminal output
@@ -81,9 +93,11 @@ jobs:
       RUST_BACKTRACE: 1
 
       # Faster compilation and error on warnings
-      RUSTFLAGS: '--codegen=debuginfo=0 --deny=warnings'
+      RUSTFLAGS: '--codegen=debuginfo=0 --deny=warnings ${{ matrix.platform.rustflags }}'
+      RUSTDOCFLAGS: ${{ matrix.platform.rustflags }}
 
       OPTIONS: --target=${{ matrix.platform.target }} ${{ matrix.platform.options }}
+      TEST_OPTIONS: ${{ matrix.platform.test-options }}
       CMD: ${{ matrix.platform.cmd }}
 
     steps:
@@ -130,15 +144,21 @@ jobs:
       if: contains(matrix.platform.target, 'android') && (steps.cargo-apk-cache.outputs.cache-hit != 'true')
       run: cargo install cargo-apk --version=^0.9.7 --locked
 
+    - uses: taiki-e/cache-cargo-install-action@v3
+      if: contains(matrix.platform.target, 'wasm32') && matrix.toolchain == 'nightly'
+      with:
+        tool: wasm-bindgen-cli
+
     - uses: dtolnay/rust-toolchain@master
       with:
         toolchain: ${{ matrix.toolchain }}${{ matrix.platform.host }}
         targets: ${{ matrix.platform.target }}
+        components: ${{ matrix.platform.components }}
 
     - name: Check documentation
       run: cargo doc --no-deps $OPTIONS --document-private-items
       env:
-        RUSTDOCFLAGS: '--deny=warnings'
+        RUSTDOCFLAGS: '--deny=warnings ${{ matrix.platform.rustflags }}'
 
     - name: Build crate
       run: cargo $CMD build $OPTIONS
@@ -215,33 +235,33 @@ jobs:
       if: >
         !contains(matrix.platform.target, 'android') &&
         !contains(matrix.platform.target, 'ios') &&
-        !contains(matrix.platform.target, 'wasm32') &&
+        (!contains(matrix.platform.target, 'wasm32') || matrix.toolchain == 'nightly') &&
         !contains(matrix.platform.target, 'redox')
       run: cargo $CMD test $OPTIONS
 
     - name: Build tests with serde enabled
       if: ${{ !contains(matrix.platform.target, 'redox') }}
-      run: cargo $CMD test --no-run $OPTIONS --features serde
+      run: cargo $CMD test --no-run $OPTIONS $TEST_OPTIONS --features serde
 
     - name: Run tests with serde enabled
       if: >
         !contains(matrix.platform.target, 'android') &&
         !contains(matrix.platform.target, 'ios') &&
-        !contains(matrix.platform.target, 'wasm32') &&
+        (!contains(matrix.platform.target, 'wasm32') || matrix.toolchain == 'nightly') &&
         !contains(matrix.platform.target, 'redox')
-      run: cargo $CMD test $OPTIONS --features serde
+      run: cargo $CMD test $OPTIONS $TEST_OPTIONS --features serde
 
     # Lint with stable rather than the MSRV. This must come last, since installing
     # the toolchain also makes it the default.
     - uses: dtolnay/rust-toolchain@master
-      if: ${{ !contains(matrix.platform.options, '--no-default-features') }}
+      if: (matrix.toolchain != 'nightly') && !contains(matrix.platform.options, '--no-default-features')
       with:
         toolchain: stable${{ matrix.platform.host }}
         targets: ${{ matrix.platform.target }}
         components: clippy
 
     - name: Lint with clippy
-      if: ${{ !contains(matrix.platform.options, '--no-default-features') }}
+      if: (matrix.toolchain != 'nightly') && !contains(matrix.platform.options, '--no-default-features')
       run: cargo clippy --all-targets $OPTIONS -- -Dwarnings
 
     # See restore step above
@@ -253,6 +273,32 @@ jobs:
           ~/.cargo/registry/cache/
           ~/.cargo/git/db/
         key: cargo-${{ matrix.toolchain }}-${{ matrix.platform.name }}-${{ hashFiles('Cargo.lock') }}
+
+  docs-rs:
+    name: Check docs.rs documentation
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v6
+
+    # `--cfg=docsrs` enables `feature(doc_cfg)`, which requires nightly.
+    - uses: dtolnay/rust-toolchain@nightly
+
+    - name: Check docs.rs documentation
+      # Uses the `docs.rs` targets defined in winit/Cargo.toml.
+      shell: bash
+      run: |
+        targets=$(cargo metadata --no-deps --format-version=1 |
+          jq -r '.packages[] | select(.name == "winit") | .metadata.docs.rs.targets[]')
+        for target in $targets; do
+          echo "::group::$target"
+          rustup target add "$target"
+          cargo doc --no-deps --target="$target" --features=serde,mint,android-native-activity
+          echo "::endgroup::"
+        done
+      env:
+        RUSTFLAGS: '--deny=warnings'
+        RUSTDOCFLAGS: '--deny=warnings --cfg=docsrs --cfg=unreleased_changelogs'
 
   cargo-deny:
     name: Run cargo-deny
