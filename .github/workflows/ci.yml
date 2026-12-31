@@ -153,7 +153,7 @@ jobs:
       with:
         toolchain: ${{ matrix.toolchain }}${{ matrix.platform.host }}
         targets: ${{ matrix.platform.target }}
-        components: ${{ matrix.platform.components }}
+        components: clippy, ${{ matrix.platform.components }}
 
     - name: Check documentation
       run: cargo doc --no-deps $OPTIONS --document-private-items
@@ -239,6 +239,10 @@ jobs:
         !contains(matrix.platform.target, 'redox')
       run: cargo $CMD test $OPTIONS
 
+    - name: Lint with clippy
+      if: (matrix.toolchain == '1.88') && !contains(matrix.platform.options, '--no-default-features')
+      run: cargo clippy --all-targets $OPTIONS $TEST_OPTIONS -- -Dwarnings
+
     - name: Build tests with serde enabled
       if: ${{ !contains(matrix.platform.target, 'redox') }}
       run: cargo $CMD test --no-run $OPTIONS $TEST_OPTIONS --features serde
@@ -250,19 +254,6 @@ jobs:
         (!contains(matrix.platform.target, 'wasm32') || matrix.toolchain == 'nightly') &&
         !contains(matrix.platform.target, 'redox')
       run: cargo $CMD test $OPTIONS $TEST_OPTIONS --features serde
-
-    # Lint with stable rather than the MSRV. This must come last, since installing
-    # the toolchain also makes it the default.
-    - uses: dtolnay/rust-toolchain@master
-      if: (matrix.toolchain != 'nightly') && !contains(matrix.platform.options, '--no-default-features')
-      with:
-        toolchain: stable${{ matrix.platform.host }}
-        targets: ${{ matrix.platform.target }}
-        components: clippy
-
-    - name: Lint with clippy
-      if: (matrix.toolchain != 'nightly') && !contains(matrix.platform.options, '--no-default-features')
-      run: cargo clippy --all-targets $OPTIONS -- -Dwarnings
 
     # See restore step above
     - name: Save cache of cargo folder
