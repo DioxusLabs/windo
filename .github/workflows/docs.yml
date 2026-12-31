@@ -9,7 +9,7 @@ jobs:
     name: Documentation
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}winit
+      url: ${{ steps.deployment.outputs.page_url }}windo
 
     runs-on: ubuntu-latest
 

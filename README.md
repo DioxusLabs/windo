@@ -1,21 +1,16 @@
-# winit - Cross-platform window creation and management in Rust
+# windo - Cross-platform window creation and management in Rust
 
-[![Crates.io](https://img.shields.io/crates/v/winit.svg)](https://crates.io/crates/winit)
-[![Docs.rs](https://docs.rs/winit/badge.svg)](https://docs.rs/winit)
-[![UNSTABLE docs](https://img.shields.io/github/actions/workflow/status/rust-windowing/winit/docs.yml?branch=master&label=UNSTABLE%20docs
-)](https://rust-windowing.github.io/winit/winit/index.html)
-[![CI Status](https://github.com/rust-windowing/winit/workflows/CI/badge.svg)](https://github.com/rust-windowing/winit/actions)
+Windo is a fork of [winit](https://github.com/rust-windowing/winit). See
+[SYNCING.md](https://github.com/DioxusLabs/windo/blob/main/SYNCING.md) for how it follows upstream.
 
 ```toml
 [dependencies]
-winit = "0.31.0-beta.5"
+windo = { git = "https://github.com/DioxusLabs/windo" }
 ```
 
-## [Documentation](https://docs.rs/winit)
+For features _within_ the scope of windo, see [FEATURES.md](FEATURES.md).
 
-For features _within_ the scope of winit, see [FEATURES.md](FEATURES.md).
-
-For features _outside_ the scope of winit, see [Are we GUI Yet?](https://areweguiyet.com/) and [Are we game yet?](https://arewegameyet.rs/), depending on what kind of project you're looking to do.
+For features _outside_ the scope of windo, see [Are we GUI Yet?](https://areweguiyet.com/) and [Are we game yet?](https://arewegameyet.rs/), depending on what kind of project you're looking to do.
 
 ## Contact Us
 
@@ -25,12 +20,12 @@ The maintainers have a meeting every friday at UTC 15. The meeting notes can be 
 
 ## Usage
 
-Winit is a window creation and management library. It can create windows and lets you handle
+Windo is a window creation and management library. It can create windows and lets you handle
 events (for example: the window being resized, a key being pressed, a mouse movement, etc.)
 produced by the window.
 
-Winit is designed to be a low-level brick in a hierarchy of libraries. Consequently, in order to
-show something on the window you need to use the platform-specific getters provided by winit, or
+Windo is designed to be a low-level brick in a hierarchy of libraries. Consequently, in order to
+show something on the window you need to use the platform-specific getters provided by windo, or
 another library.
 
 ## CONTRIBUTING
@@ -70,10 +65,10 @@ same MSRV policy.
 
 ### Platform-specific usage
 
-Check out the [`winit::platform`](https://docs.rs/winit/latest/winit/platform/index.html) module for platform-specific usage.
+Check out the [`windo::platform`](https://docs.rs/windo/latest/windo/platform/index.html) module for platform-specific usage.
 
 ### Repository License
 
 Note that the license in `LICENSE` doesn't apply in full to the DPI package [./dpi](./dpi).
 Full details can be found in that folder's README.
-<!-- This doesn't apply to users of the Winit crate, but this is also the repository level README -->
+<!-- This doesn't apply to users of the Windo crate, but this is also the repository level README -->
