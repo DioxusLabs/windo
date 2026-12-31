@@ -12,7 +12,7 @@ This file documents the process of syncing this repository with upstream
 The `Sync upstream with winit` workflow does this daily. To do it by hand:
 
 ```sh
-$ ./sync.sh
+$ ./scripts/sync.sh
 $ git push -f origin upstream
 ```
 
@@ -30,8 +30,8 @@ $ git log -p winit/master -- .github/workflows
 
 ## Rebasing `main` onto `upstream`
 
-Start by updating your local `upstream`, either with `./sync.sh` or from our
-own repository:
+Start by updating your local `upstream`, either with `./scripts/sync.sh` or from
+our own repository:
 
 ```sh
 $ git fetch -f origin upstream:upstream
@@ -51,14 +51,14 @@ first commit (`ci: add winit's workflows`, so don't reword it). You should
 still use `git rebase` for subsequent steps like `--continue` and `--abort`:
 
 ```sh
-$ ./start-rebase.sh upstream
-$ ./start-rebase.sh upstream -i     # interactive
-$ git rebase --continue             # not ./start-rebase.sh --continue
-$ git rebase --abort                # not ./start-rebase.sh --abort
+$ ./scripts/start-rebase.sh upstream
+$ ./scripts/start-rebase.sh upstream -i     # interactive
+$ git rebase --continue             # not ./scripts/start-rebase.sh --continue
+$ git rebase --abort                # not ./scripts/start-rebase.sh --abort
 ```
 
 Or if we aren't ready to rebase onto the tip of `upstream`:
 
 ```sh
-$ ./start-rebase.sh upstream~10 -i
+$ ./scripts/start-rebase.sh upstream~10 -i
 ```

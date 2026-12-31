@@ -9,6 +9,6 @@ rls/
 /src/platform_impl/web/script/node_modules
 /src/platform_impl/web/script/package-lock.json
 
-# Used by sync.sh
+# Used by scripts/sync.sh
 /_cache/
 /_filtered/

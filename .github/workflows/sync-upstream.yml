@@ -17,5 +17,5 @@ jobs:
         with:
           fetch-depth: 0
       - run: |
-          ./sync.sh
+          ./scripts/sync.sh
           git push --force origin upstream
