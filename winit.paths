@@ -1,0 +1,9 @@
+# Filters and renames use git-filter-repo(1) --paths-from-file:
+# https://htmlpreview.github.io/?https://github.com/newren/git-filter-repo/blob/docs/html/git-filter-repo.html#_filtering_based_on_many_paths
+# sync.sh passes --invert-paths, so paths listed here are removed.
+
+# Filtered out so that winit's workflows can't run here, and because GITHUB_TOKEN isn't allowed to
+# push changes to them.
+.github/workflows/
+
+regex:^winit([^/]*)/==>windo\1/

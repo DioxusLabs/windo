@@ -3,8 +3,9 @@
 This file documents the process of syncing this repository with upstream
 [winit](https://github.com/rust-windowing/winit).
 
-- `upstream` is winit's `master` with `.github/workflows` filtered out of its
-  history. Its commit hashes therefore differ from winit's.
+- `upstream` is winit's `master` with its history filtered according to
+  `winit.paths`: `.github/workflows` is removed, and the `winit*` directories
+  are renamed to `windo*`. Its commit hashes therefore differ from winit's.
 - `main` is our own commits, rebased on top of `upstream`.
 
 ## Syncing `upstream` with winit
@@ -20,6 +21,9 @@ $ git push -f origin upstream
 filters it in a temporary git worktree, and points your local `upstream` branch
 at the result. Your current checkout isn't touched, but `upstream` must not be
 checked out.
+
+Only paths are renamed, not file contents, so references to a new `winit-*`
+directory (in `Cargo.toml`, for example) need updating on `main`.
 
 Changes to winit's workflows are filtered out, so port any that we want to
 `main` by hand. To see them:
