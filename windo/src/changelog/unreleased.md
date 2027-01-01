@@ -74,7 +74,8 @@ changelog entry.
   system's text input reads and edits. It doesn't depend on Windo.
 - Add `ApplicationHandler::text_input()`, which returns the focused text document as a
   `TextInputClient` for the system to read and edit, instead of using `WindowEvent::Ime` and
-  `Window::request_ime_update()`. See the `text_input` module.
+  `Window::request_ime_update()`. See the `text_input` module. On macOS, `NSTextInputClient` works
+  on the document directly.
 - Add `Window::send_ime_update()`, to tell the system what changed in a text input document, and
   `Window::show_keyboard()` and `Window::hide_keyboard()`, to control the on-screen keyboard while
   the document keeps focus.

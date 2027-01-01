@@ -140,6 +140,18 @@ impl EventHandler {
         }
     }
 
+    /// Like [`handle`](Self::handle), but does nothing and returns `None` if no handler is set
+    /// or it is in use.
+    pub fn try_handle<R>(
+        &self,
+        callback: impl FnOnce(&mut (dyn ApplicationHandler + '_)) -> R,
+    ) -> Option<R> {
+        match self.inner.try_borrow_mut().as_deref_mut() {
+            Ok(Some(user_app)) => Some(callback(&mut **user_app)),
+            _ => None,
+        }
+    }
+
     pub fn terminate(&self) {
         match self.inner.try_borrow_mut().as_deref_mut() {
             Ok(data @ Some(_)) => {

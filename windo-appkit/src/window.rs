@@ -1,20 +1,20 @@
 #![allow(clippy::unnecessary_cast)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dispatch2::MainThreadBound;
 use dpi::{Position, Size};
-use objc2::rc::{Retained, Weak, autoreleasepool};
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::{MainThreadMarker, Message, define_class};
 use objc2_app_kit::{NSPanel, NSResponder, NSWindow};
 use objc2_foundation::NSObject;
 use tracing::trace_span;
-use windo_common::text_input::WindowTextInput;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, RequestError};
 use windo_core::icon::Icon;
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use windo_core::text_input::TextInputUpdate;
+use windo_core::text_input::text_input_client::UpdateQueue;
 use windo_core::window::{
     ImeCapabilities, ImeRequest, ImeRequestError, SafeAreaRegions, Theme, UserAttentionType,
     Window as CoreWindow, WindowAttributes, WindowButtons, WindowId, WindowLevel, WindowPositioner,
@@ -29,8 +29,8 @@ pub(crate) struct Window {
     window: MainThreadBound<Retained<NSWindow>>,
     /// The window only keeps a weak reference to this, so we must keep it around here.
     delegate: MainThreadBound<Retained<WindowDelegate>>,
-    /// Serves `ApplicationHandler::text_input` for this window.
-    text_input: Arc<WindowTextInput>,
+    /// What the application said changed in its text input document, until the view is told.
+    text_input_updates: Arc<Mutex<UpdateQueue>>,
 }
 
 impl Window {
@@ -41,18 +41,10 @@ impl Window {
         let mtm = window_target.mtm;
         let delegate =
             autoreleasepool(|_| WindowDelegate::new(&window_target.app_state, attributes, mtm))?;
-        window_target.app_state.register_window(&delegate, mtm);
-        let text_input = window_target.app_state.text_input().register(delegate.id(), {
-            let delegate = MainThreadBound::new(Weak::from_retained(&delegate), mtm);
-            move |request| {
-                delegate.get_on_main(|delegate| match delegate.load() {
-                    Some(delegate) => delegate.request_ime_update(request),
-                    None => Err(ImeRequestError::NotSupported),
-                })
-            }
-        });
+        let text_input_updates = Arc::<Mutex<UpdateQueue>>::default();
+        window_target.app_state.register_window(&delegate, text_input_updates.clone(), mtm);
         let window = Window {
-            text_input,
+            text_input_updates,
             window: MainThreadBound::new(delegate.window().retain(), mtm),
             delegate: MainThreadBound::new(delegate, mtm),
         };
@@ -273,23 +265,25 @@ impl CoreWindow for Window {
     }
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        self.text_input.request_ime_update(request)
+        self.maybe_wait_on_main(|delegate| delegate.request_ime_update(request))
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.maybe_wait_on_main(|delegate| delegate.ime_capabilities())
     }
 
-    fn show_keyboard(&self) {
-        self.text_input.show_keyboard();
-    }
+    // There is no on-screen keyboard to control.
+    fn show_keyboard(&self) {}
 
-    fn hide_keyboard(&self) {
-        self.text_input.hide_keyboard();
-    }
+    fn hide_keyboard(&self) {}
 
     fn send_ime_update(&self, update: TextInputUpdate) {
-        self.text_input.send_ime_update(update);
+        // The view is told after the handler callback that is running, since the input context
+        // may call back into the document.
+        self.text_input_updates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(update);
     }
 
     fn focus_window(&self) {

@@ -14,12 +14,14 @@
 //! document keeps focus with [`Window::hide_keyboard`] and [`Window::show_keyboard`], and is told
 //! where it is by [`ApplicationHandler::keyboard_visibility_changed`].
 //!
-//! Every backend with an input method interface of its own, which for now is the push-model one
-//! everywhere, translates between the two. The translation is also available as plain functions
-//! ([`apply_ime_event`], [`ime_request_data`], [`action_for_key`], [`apply_key_event`]).
+//! On macOS the system reads and edits the document directly. The other backends with an input
+//! method interface translate between the two models. The translation is also available as plain
+//! functions ([`apply_ime_event`], [`ime_request_data`], [`action_for_key`], [`apply_key_event`]).
 //!
 //! ## Platform-specific
 //!
+//! - **macOS:** a key that the input method used, which includes the keys that type text, edits the
+//!   document and is not reported as a `KeyboardInput` event. Other keys are.
 //! - **Android / iOS:** there is no interface to the on-screen keyboard other than enabling the
 //!   input method, so `hide_keyboard` and `show_keyboard` disable and enable it. These backends
 //!   send typed text as `KeyboardInput` events and no `Ime` events, so the application has to apply
