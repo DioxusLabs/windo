@@ -67,6 +67,7 @@ changelog entry.
 - On Android, implement `Window::safe_area`.
 - On Android, implement `Window::theme`, `ActiveEventLoop::system_theme`, and
   `WindowEvent::ThemeChanged`.
+- On Android, implement `Window::set_theme` and `WindowAttributes::with_theme`.
 - On iOS, add support for the on-screen keyboard in `Window::safe_area`, through
   `SafeAreaRegions::KEYBOARD`.
 
