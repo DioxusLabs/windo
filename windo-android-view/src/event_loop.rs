@@ -9,8 +9,8 @@ use android_view::jni::Env;
 use android_view::jni::sys::{jint, jlong};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
-    CallbackCtx, Configuration, Context, InputConnection, KeyCharacterMap, KeyEvent, MotionEvent,
-    Rect, RustView, SurfaceHolder, ViewPeer, register_view_peer,
+    CallbackCtx, Configuration, Context, KeyCharacterMap, KeyEvent, MotionEvent, Rect, RustView,
+    SurfaceHolder, ViewPeer, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
 use windo_core::application::ApplicationHandler;
@@ -29,7 +29,6 @@ use windo_core::window::{self, Theme, Window as CoreWindow, WindowAttributes};
 
 use crate::keycodes::{self, KeyMapChar};
 use crate::window::{Requests, Shared, Window};
-use crate::{OurHandler, Plain};
 
 /// `View.VISIBLE`
 const VISIBLE: jint = 0;
@@ -44,7 +43,7 @@ const UI_MODE_NIGHT_MASK: jint = 0x30;
 const UI_MODE_NIGHT_NO: jint = 0x10;
 const UI_MODE_NIGHT_YES: jint = 0x20;
 
-type AppSlot = Rc<RefCell<Option<Box<dyn OurHandler>>>>;
+type AppSlot = Rc<RefCell<Option<Box<dyn ApplicationHandler>>>>;
 
 fn scale_factor<'local>(env: &mut Env<'local>, context: &Context<'local>) -> f64 {
     let resources = context.get_resources(env).unwrap();
@@ -134,9 +133,7 @@ impl EventLoop {
 
     /// Registers the application and returns the ID of the view peer, to be returned from
     /// `newViewPeer`.
-    ///
-    /// Plain windo `ApplicationHandler`s need to be wrapped in [`Plain`].
-    pub fn register_app(self, app: impl OurHandler + 'static) -> jlong {
+    pub fn register_app(self, app: impl ApplicationHandler + 'static) -> jlong {
         *self.app.borrow_mut() = Some(Box::new(app));
         self.peer
     }
@@ -171,7 +168,7 @@ impl EventLoop {
     /// Registers the application and returns immediately, for code written against
     /// `windo::event_loop::EventLoop::run_app`.
     pub fn run_app(self, app: Box<dyn ApplicationHandler>) -> Result<(), EventLoopError> {
-        self.register_app(Plain(app));
+        self.register_app(app);
         Ok(())
     }
 
@@ -193,7 +190,7 @@ pub fn register_app<'local>(
     env: &mut Env<'local>,
     view: &RustView<'local>,
     context: &Context<'local>,
-    app: impl OurHandler + 'static,
+    app: impl ApplicationHandler + 'static,
 ) -> jlong {
     EventLoop::new(env, view, context).register_app(app)
 }
@@ -244,7 +241,7 @@ impl EventLoopProvider for EventLoop {
 
 impl EventLoopExtRegister for EventLoop {
     fn register_app(self: Box<Self>, app: Box<dyn ApplicationHandler>) {
-        EventLoop::register_app(*self, Plain(app));
+        EventLoop::register_app(*self, app);
     }
 }
 
@@ -947,12 +944,5 @@ impl ViewPeer for Peer {
     /// Runs for `EventLoopProxy::wake_up`, and for `Window` requests made outside of a callback.
     fn wake_up(&mut self, ctx: &mut CallbackCtx) {
         self.iteration(ctx, |_, _, _| {});
-    }
-
-    fn as_input_connection(&mut self) -> Option<&mut dyn InputConnection> {
-        // SEAM (IME track): return an adapter from `OurHandler::text_input()` to
-        // `android_view::InputConnection` here. Without an input connection the soft keyboard
-        // can still be shown, and delivers key events.
-        None
     }
 }
