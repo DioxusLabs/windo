@@ -12,9 +12,3 @@ rls/
 # Used by scripts/sync.sh
 /_cache/
 /_filtered/
-
-# Gradle (Android libraries and demos).
-.gradle
-build
-jniLibs
-local.properties

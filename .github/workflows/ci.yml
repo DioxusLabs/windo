@@ -309,7 +309,8 @@ jobs:
         distribution: temurin
         java-version: 17
     - name: Build the demo APK
-      run: ./gradlew :windo-android-view-demo:assembleDebug
+      working-directory: windo-android-view/demo
+      run: ./gradlew assembleDebug
 
   cargo-deny:
     name: Run cargo-deny
