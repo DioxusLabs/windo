@@ -1,0 +1,32 @@
+# windo-android-view
+
+A windo backend for Android that runs inside an ordinary `View`, as an alternative to
+`windo-android` (which needs a `NativeActivity` or `GameActivity`).
+
+The application's `ApplicationHandler` is driven directly by the view's callbacks on Android's UI
+thread: there is no second event loop thread, and `EventLoop::run_app` registers the application
+and returns. See the crate documentation for usage.
+
+- `src`: the Rust crate. It is built on the `android-view` crate from
+  [rustview](https://github.com/nicoburns/rustview).
+- `demo`: a demo application.
+
+There is no Java code here: applications use rustview's `RustView` class, which this crate
+implements. Its Java library is available through JitPack, and must be the same revision as the
+`android-view` crate.
+
+## Building the demo
+
+With an Android SDK and NDK, `cargo-ndk` and the Rust target for your device installed, from the
+repository root:
+
+```sh
+cargo ndk -t x86_64 -o windo-android-view/demo/java/src/main/jniLibs build -p windo-android-view-demo
+./gradlew :windo-android-view-demo:installDebug
+```
+
+## Limitations
+
+- Text input is limited to showing and hiding the soft keyboard, and key events.
+- Touch input only: no mouse, stylus, or pointer history and event times.
+- One window per view; no accessibility or clipboard integration.
