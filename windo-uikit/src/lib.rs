@@ -1,9 +1,7 @@
 //! # Windo's UIKit (iOS/tvOS/visionOS) backend
 //!
-//! Windo has [the same iOS version requirements as `rustc`][rustc-ios-version], although it's
-//! frequently only tested on newer iOS versions.
-//!
-//! [rustc-ios-version]: https://doc.rust-lang.org/rustc/platform-support/apple-ios.html#os-version
+//! Windo requires iOS 15.0, tvOS 15.0, Mac Catalyst 15.0 or visionOS 1.0 at runtime, and must be
+//! built with the version 26 SDKs (Xcode 26) or newer.
 //!
 //! ## Running on Mac Catalyst
 //!
@@ -53,11 +51,17 @@
 //! binary" steps. The basic script should look something like:
 //!
 //! ```sh
-//! # Build desired targets based on `ARCHS` environment variable
-//! cargo build --target=aarch64-apple-ios --target=armv7s-apple-ios
-//! # Merge these with `lipo`, and place the result in "$TARGET_BUILD_DIR/$EXECUTABLE_PATH", which
-//! # is understood by Xcode
-//! lipo "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" target/aarch64-apple-ios/debug/my_app target/armv7s-apple-ios/debug/my_app
+//! if [ "$PLATFORM_NAME" != "iphonesimulator" ]; then
+//!     TARGET=aarch64-apple-ios
+//! elif [ "$(uname -m)" = "x86_64" ]; then
+//!     TARGET=x86_64-apple-ios # Simulator on Intel Macs
+//! else
+//!     TARGET=aarch64-apple-ios-sim
+//! fi
+//!
+//! cargo build --target="$TARGET"
+//! # Place the result where Xcode expects it
+//! cp "target/$TARGET/debug/my_app" "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"
 //! ```
 //!
 //! Note that this is very much the overall idea; the script needs to be much more involved to
@@ -150,7 +154,7 @@ pub trait WindowExtIOS {
     /// and then calls
     /// [`-[UIViewController setNeedsUpdateOfHomeIndicatorAutoHidden]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/2887509-setneedsupdateofhomeindicatoraut?language=objc).
     ///
-    /// This only has an effect on iOS 11.0+.
+    /// This has no effect on tvOS.
     fn set_prefers_home_indicator_hidden(&self, hidden: bool);
 
     /// Sets the screen edges for which the system gestures will take a lower priority than the
@@ -161,7 +165,7 @@ pub trait WindowExtIOS {
     /// and then calls
     /// [`-[UIViewController setNeedsUpdateOfScreenEdgesDeferringSystemGestures]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/2887507-setneedsupdateofscreenedgesdefer?language=objc).
     ///
-    /// This only has an effect on iOS 11.0+.
+    /// This has no effect on tvOS.
     fn set_preferred_screen_edges_deferring_system_gestures(&self, edges: ScreenEdge);
 
     /// Sets whether the [`Window`] prefers the status bar hidden.
@@ -337,7 +341,7 @@ impl WindowAttributesIos {
     /// This sets the initial value returned by
     /// [`-[UIViewController prefersHomeIndicatorAutoHidden]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/2887510-prefershomeindicatorautohidden?language=objc).
     ///
-    /// This only has an effect on iOS 11.0+.
+    /// This has no effect on tvOS.
     pub fn with_prefers_home_indicator_hidden(mut self, hidden: bool) -> Self {
         self.prefers_home_indicator_hidden = hidden;
         self
@@ -349,7 +353,7 @@ impl WindowAttributesIos {
     /// This sets the initial value returned by
     /// [`-[UIViewController preferredScreenEdgesDeferringSystemGestures]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/2887512-preferredscreenedgesdeferringsys?language=objc).
     ///
-    /// This only has an effect on iOS 11.0+.
+    /// This has no effect on tvOS.
     pub fn with_preferred_screen_edges_deferring_system_gestures(
         mut self,
         edges: ScreenEdge,
