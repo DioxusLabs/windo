@@ -117,7 +117,9 @@ impl EventProcessor {
                     self.is_composing = true;
                     WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
                 },
-                ImeEvent::Update(text, position) if self.is_composing => {
+                // Not guarded by `is_composing`: some input method servers (Fcitx5) draw the
+                // preedit without a preedit start callback first.
+                ImeEvent::Update(text, position) => {
                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
                 },
                 ImeEvent::End => {
@@ -129,7 +131,6 @@ impl EventProcessor {
                     self.is_composing = false;
                     WindowEvent::Ime(Ime::Disabled)
                 },
-                _ => continue,
             };
 
             app.window_event(&self.target, window_id, event);

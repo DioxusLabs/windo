@@ -85,3 +85,4 @@ changelog entry.
   `UIApplicationSceneManifest`, see the `windo-uikit` documentation. `can_create_surfaces` is then
   called once the first window scene has connected, and `destroy_surfaces` once the last one has
   disconnected.
+- On X11, fix `Ime::Preedit` not being sent with input methods that update the preedit without starting it first, such as Fcitx5.
