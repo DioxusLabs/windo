@@ -967,6 +967,7 @@ impl Window {
         }
 
         *el.theme_override.lock().unwrap() = window_attrs.preferred_theme;
+        el.ime.reset();
 
         // FIXME this ignores the rest of the requested window attributes
 
