@@ -7,5 +7,8 @@ ptd = "ptd"                         # From windows_sys::Win32::System::Com::FORM
 requestor = "requestor"             # From x11_dl::xlib::XSelectionEvent { requestor ..}
 unknwn = "unknwn"                   # Windows SDK header filename `unknwn.h`
 
+[default.extend-words]
+windo = "windo" # The name of this project
+
 [files]
 extend-exclude = ["*.drawio"]
