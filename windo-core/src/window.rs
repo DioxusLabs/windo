@@ -1450,7 +1450,8 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / Web / Windows / X11 / macOS / Orbital:** Unsupported.
+    /// - **Android:** Only supported with `GameActivity`.
+    /// - **iOS / Web / Windows / X11 / macOS / Orbital:** Unsupported.
     #[deprecated = "use Window::request_ime_update instead"]
     fn set_ime_purpose(&self, purpose: ImePurpose) {
         if self.ime_capabilities().map(|caps| caps.hint_and_purpose()).unwrap_or(false) {

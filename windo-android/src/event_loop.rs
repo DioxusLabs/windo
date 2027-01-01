@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction, TextInputState};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -28,13 +28,15 @@ use windo_core::event_loop::{
     EventLoopProxy as CoreEventLoopProxy, EventLoopProxyProvider,
     OwnedDisplayHandle as CoreOwnedDisplayHandle,
 };
+use windo_core::keyboard::{Key, KeyLocation, PhysicalKey};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use windo_core::window::{
-    self, CursorGrabMode, ImeCapabilities, ImePurpose, ImeRequest, ImeRequestError,
-    ResizeDirection, SafeAreaRegions, Theme, Window as CoreWindow, WindowAttributes, WindowButtons,
-    WindowId, WindowLevel,
+    self, CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection,
+    SafeAreaRegions, Theme, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
+    WindowLevel,
 };
 
+use crate::ime::{ImeAction, ImeHandler};
 use crate::keycodes;
 use crate::safe_area::{self, SafeAreaInsets};
 use crate::theme::query_theme;
@@ -164,6 +166,7 @@ impl EventLoop {
                 exit: Cell::new(false),
                 redraw_requester: RedrawRequester::new(&redraw_flag, android_app.create_waker()),
                 event_loop_proxy,
+                ime: Arc::new(ImeHandler::new(android_app)),
                 theme_override: Default::default(),
             },
             redraw_flag,
@@ -221,11 +224,13 @@ impl EventLoop {
                 },
                 MainEvent::GainedFocus => {
                     HAS_FOCUS.store(true, Ordering::Relaxed);
+                    self.window_target.ime.set_focus(true);
                     let event = event::WindowEvent::Focused(true);
                     app.window_event(&self.window_target, GLOBAL_WINDOW, event);
                 },
                 MainEvent::LostFocus => {
                     HAS_FOCUS.store(false, Ordering::Relaxed);
+                    self.window_target.ime.set_focus(false);
                     let event = event::WindowEvent::Focused(false);
                     app.window_event(&self.window_target, GLOBAL_WINDOW, event);
                 },
@@ -292,6 +297,8 @@ impl EventLoop {
             trace!("No main event to handle");
         }
 
+        self.dispatch_pending_ime_actions(app);
+
         // temporarily decouple `android_app` from `self` so we aren't holding
         // a borrow of `self` while iterating
         let android_app = self.android_app.clone();
@@ -349,6 +356,15 @@ impl EventLoop {
         app: &mut dyn ApplicationHandler,
     ) -> InputStatus {
         let mut input_status = InputStatus::Handled;
+
+        // Text entered before this event belongs to the text field that has focus now, which the
+        // application may change in response.
+        if matches!(event, InputEvent::KeyEvent(_) | InputEvent::MotionEvent(_))
+            && let Some(text) = self.window_target.ime.unreceived_text()
+        {
+            self.dispatch_ime_text(&text, app);
+        }
+
         match event {
             InputEvent::MotionEvent(motion_event) => {
                 let device_id = Some(DeviceId::from_raw(motion_event.device_id() as i64));
@@ -560,12 +576,73 @@ impl EventLoop {
                     },
                 }
             },
+            InputEvent::TextEvent(state) => {
+                self.dispatch_ime_text(state, app);
+            },
+            InputEvent::TextAction(action) => {
+                self.dispatch_pending_ime_actions(app);
+                for action in self.window_target.ime.handle_action(*action) {
+                    self.dispatch_ime_action(action, app);
+                }
+            },
             _ => {
                 warn!("Unknown android_activity input event {event:?}")
             },
         }
 
         input_status
+    }
+
+    fn dispatch_ime_text(&self, text: &TextInputState, app: &mut dyn ApplicationHandler) {
+        // If the application just switched to another text field, tell it that the IME is enabled
+        // for it first.
+        self.dispatch_pending_ime_actions(app);
+        for action in self.window_target.ime.handle_text(text) {
+            self.dispatch_ime_action(action, app);
+        }
+        self.window_target.ime.finish_dispatch();
+    }
+
+    fn dispatch_pending_ime_actions(&self, app: &mut dyn ApplicationHandler) {
+        while let Some(action) = self.window_target.ime.next_pending() {
+            self.dispatch_ime_action(action, app);
+        }
+    }
+
+    fn dispatch_ime_action(&self, action: ImeAction, app: &mut dyn ApplicationHandler) {
+        let (named_key, key_code) = match action {
+            ImeAction::Ime(ime) => {
+                let event = event::WindowEvent::Ime(ime);
+                app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                return;
+            },
+            ImeAction::Key(named_key, key_code) => (named_key, key_code),
+        };
+
+        let logical_key = Key::Named(named_key);
+        for state in [event::ElementState::Pressed, event::ElementState::Released] {
+            let text = if state.is_pressed() {
+                logical_key.to_text().map(smol_str::SmolStr::new)
+            } else {
+                None
+            };
+            let event = event::WindowEvent::KeyboardInput {
+                device_id: None,
+                event_time: None,
+                event: event::KeyEvent {
+                    state,
+                    physical_key: PhysicalKey::Code(key_code),
+                    logical_key: logical_key.clone(),
+                    location: KeyLocation::Standard,
+                    repeat: false,
+                    text: text.clone(),
+                    text_with_all_modifiers: text,
+                    key_without_modifiers: logical_key.clone(),
+                },
+                is_synthetic: false,
+            };
+            app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+        }
     }
 
     fn poll_events_with_timeout(
@@ -579,7 +656,8 @@ impl EventLoop {
 
         timeout = if self.running
             && (self.pending_redraw
-                || self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed))
+                || self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed)
+                || self.window_target.ime.has_pending())
         {
             // If we already have work to do then we don't want to block on the next poll
             Some(Duration::ZERO)
@@ -606,13 +684,14 @@ impl EventLoop {
                     // re-checking for pending events (assuming they cover all
                     // valid reasons for a wake up).
                     //
-                    // For now, user_events and redraw_requests are the only reasons to expect
-                    // a wake up here so we can ignore the wake up if there are no events/requests.
+                    // For now, user_events, redraw_requests and IME requests are the only reasons
+                    // to expect a wake up here so we can ignore the wake up if there are none.
                     // We also ignore wake ups while suspended.
                     self.pending_redraw |= self.redraw_flag.get_and_reset();
                     if !self.running
                         || (!self.pending_redraw
-                            && !self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed))
+                            && !self.window_target.event_loop_proxy.wake_up.load(Ordering::Relaxed)
+                            && !self.window_target.ime.has_pending())
                     {
                         return;
                     }
@@ -799,6 +878,7 @@ pub struct ActiveEventLoop {
     exit: Cell<bool>,
     redraw_requester: RedrawRequester,
     event_loop_proxy: Arc<EventLoopProxy>,
+    ime: Arc<ImeHandler>,
     /// Shared with the window, and set by `Window::set_theme`.
     theme_override: Arc<Mutex<Option<Theme>>>,
 }
@@ -890,7 +970,7 @@ pub struct PlatformSpecificWindowAttributes;
 #[derive(Debug)]
 pub struct Window {
     app: AndroidApp,
-    ime_capabilities: Mutex<Option<ImeCapabilities>>,
+    ime: Arc<ImeHandler>,
     redraw_requester: RedrawRequester,
     theme_override: Arc<Mutex<Option<Theme>>>,
 }
@@ -908,12 +988,13 @@ impl Window {
         }
 
         *el.theme_override.lock().unwrap() = window_attrs.preferred_theme;
+        el.ime.reset();
 
         // FIXME this ignores the rest of the requested window attributes
 
         Ok(Self {
             app: el.app.clone(),
-            ime_capabilities: Default::default(),
+            ime: el.ime.clone(),
             redraw_requester: el.redraw_requester.clone(),
             theme_override: el.theme_override.clone(),
         })
@@ -1086,39 +1167,13 @@ impl CoreWindow for Window {
 
     fn set_window_icon(&self, _window_icon: Option<windo_core::icon::Icon>) {}
 
-    fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
-
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        let mut current_caps = self.ime_capabilities.lock().unwrap();
-        match request {
-            ImeRequest::Enable(enable) => {
-                let (capabilities, _) = enable.into_raw();
-                if current_caps.is_some() {
-                    return Err(ImeRequestError::AlreadyEnabled);
-                }
-                *current_caps = Some(capabilities);
-                self.app.show_soft_input(true);
-            },
-            ImeRequest::Update(_) => {
-                if current_caps.is_none() {
-                    return Err(ImeRequestError::NotEnabled);
-                }
-            },
-            ImeRequest::Disable => {
-                *current_caps = None;
-                self.app.hide_soft_input(true);
-            },
-            _ => return Err(ImeRequestError::NotSupported),
-        }
-
-        Ok(())
+        self.ime.request(request)
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
-        *self.ime_capabilities.lock().unwrap()
+        self.ime.capabilities()
     }
-
-    fn set_ime_purpose(&self, _purpose: ImePurpose) {}
 
     fn focus_window(&self) {}
 

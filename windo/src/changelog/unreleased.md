@@ -65,6 +65,8 @@ changelog entry.
 - Add `SafeAreaRegions`, which selects the obstructions included in `Window::safe_area`.
 - Add `WindowEvent::SafeAreaChanged`, implemented on Android and iOS.
 - On Android, implement `Window::safe_area`.
+- On Android, add support for `WindowEvent::Ime`, and for `ImeHint`, `ImePurpose` and
+  `ImeSurroundingText` in `Window::request_ime_update`, when using `GameActivity`.
 - On Android, implement `Window::theme`, `ActiveEventLoop::system_theme`, and
   `WindowEvent::ThemeChanged`.
 - On Android, implement `Window::set_theme` and `WindowAttributes::with_theme`.
