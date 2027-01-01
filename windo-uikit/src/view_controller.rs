@@ -341,8 +341,10 @@ impl WinitViewController {
             .ok()?
             .get_rect()?;
         // The frame is in screen coordinates.
-        let frame = view.convertRect_fromCoordinateSpace(frame, &screen.coordinateSpace());
-        Some(keyboard_inset(view.bounds(), frame))
+        let coordinate_space = screen.coordinateSpace();
+        let frame = view.convertRect_fromCoordinateSpace(frame, &coordinate_space);
+        let screen = view.convertRect_fromCoordinateSpace(screen.bounds(), &coordinate_space);
+        Some(keyboard_inset(view.bounds(), frame, screen))
     }
 
     fn set_keyboard_inset(&self, inset: CGFloat) {
@@ -402,14 +404,16 @@ impl WinitViewController {
     }
 }
 
-/// How far `keyboard` extends over the bottom of `view`, given in the same coordinate space.
+/// How far `keyboard` extends over the bottom of `view`. All rectangles use the same coordinate
+/// space.
 ///
-/// This is zero for floating keyboards, which don't reach the bottom of the view.
+/// This is zero for floating and undocked keyboards, which don't reach the bottom of the screen.
+/// They can still cover the bottom of a view that ends above it, such as a dialog.
 #[cfg(not(target_os = "tvos"))]
-fn keyboard_inset(view: CGRect, keyboard: CGRect) -> CGFloat {
+fn keyboard_inset(view: CGRect, keyboard: CGRect, screen: CGRect) -> CGFloat {
     let overlaps = keyboard.min().x < view.max().x && keyboard.max().x > view.min().x;
     // Allow for rounding errors from the coordinate conversion.
-    let docked = keyboard.max().y >= view.max().y - 1.0;
+    let docked = keyboard.max().y >= screen.max().y - 1.0;
     if overlaps && docked {
         (view.max().y - keyboard.min().y).clamp(0.0, view.size.height)
     } else {
@@ -427,26 +431,37 @@ mod tests {
         CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
     }
 
-    fn bottom_inset(keyboard: CGRect) -> CGFloat {
-        keyboard_inset(rect(0.0, 0.0, 400.0, 800.0), keyboard)
+    /// The view fills the screen.
+    fn fullscreen_inset(keyboard: CGRect) -> CGFloat {
+        let screen = rect(0.0, 0.0, 400.0, 800.0);
+        keyboard_inset(screen, keyboard, screen)
+    }
+
+    /// The view is surrounded by 100 points of the screen on each side.
+    fn dialog_inset(keyboard: CGRect) -> CGFloat {
+        let screen = rect(-100.0, -100.0, 600.0, 1000.0);
+        keyboard_inset(rect(0.0, 0.0, 400.0, 800.0), keyboard, screen)
     }
 
     #[test]
     fn docked_keyboard() {
-        assert_eq!(bottom_inset(rect(0.0, 500.0, 400.0, 300.0)), 300.0);
-        // The view ends above the bottom of the screen.
-        assert_eq!(bottom_inset(rect(-100.0, 600.0, 600.0, 300.0)), 200.0);
+        assert_eq!(fullscreen_inset(rect(0.0, 500.0, 400.0, 300.0)), 300.0);
+        assert_eq!(dialog_inset(rect(-100.0, 600.0, 600.0, 300.0)), 200.0);
         // The keyboard covers the whole view.
-        assert_eq!(bottom_inset(rect(0.0, -50.0, 400.0, 900.0)), 800.0);
+        assert_eq!(dialog_inset(rect(-100.0, -50.0, 600.0, 950.0)), 800.0);
     }
 
     #[test]
     fn keyboard_without_inset() {
         // Offscreen.
-        assert_eq!(bottom_inset(rect(0.0, 800.0, 400.0, 300.0)), 0.0);
+        assert_eq!(fullscreen_inset(rect(0.0, 800.0, 400.0, 300.0)), 0.0);
+        // Below the view.
+        assert_eq!(dialog_inset(rect(-100.0, 850.0, 600.0, 50.0)), 0.0);
         // Floating.
-        assert_eq!(bottom_inset(rect(50.0, 400.0, 300.0, 200.0)), 0.0);
+        assert_eq!(fullscreen_inset(rect(50.0, 400.0, 300.0, 200.0)), 0.0);
+        // Floating over the bottom edge of the view.
+        assert_eq!(dialog_inset(rect(50.0, 700.0, 300.0, 150.0)), 0.0);
         // Beside the view.
-        assert_eq!(bottom_inset(rect(400.0, 500.0, 400.0, 300.0)), 0.0);
+        assert_eq!(fullscreen_inset(rect(400.0, 500.0, 400.0, 300.0)), 0.0);
     }
 }
