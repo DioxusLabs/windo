@@ -48,7 +48,7 @@ fi
 
 step Renaming in files
 crates=$(git ls-files 'windo-*/Cargo.toml' | sed 's|^windo-||; s|/.*||' | paste -sd '|' -)
-files | CRATES=$crates xargs perl -0777 -pi scripts/rename.pl
+files | xargs python3 scripts/rename.py "$crates"
 
 step Formatting
 cargo +nightly fmt --all

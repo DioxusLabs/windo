@@ -80,10 +80,10 @@ It needs the commit that adds the script to come before it. Changes made by hand
 go in other commits, after it.
 
 Then look through the new mentions of winit that it renamed, in case any of them
-are about winit itself. Add those to the exceptions in `scripts/rename.pl`:
+are about winit itself. Add those to the exceptions in `scripts/rename.py`:
 
 ```sh
-$ git diff ORIG_HEAD HEAD -- ':!*.toml' | grep -P '^\+.*(?<![\w/])[Ww]indo\b(?!::)'
+$ git diff ORIG_HEAD HEAD -- ':!*.toml' | grep -E '^\+(.*[^[:alnum:]_/])?[Ww]indo([^[:alnum:]_:]|$)'
 ```
 
 Type names (`WinitView`) and environment variables (`WINIT_X11_SCALE_FACTOR`)
