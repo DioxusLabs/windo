@@ -287,6 +287,40 @@ jobs:
         RUSTFLAGS: '--deny=warnings'
         RUSTDOCFLAGS: '--deny=warnings --cfg=docsrs --cfg=unreleased_changelogs'
 
+  android-view:
+    name: Android View backend and demo APK
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v6
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android, x86_64-linux-android
+        components: clippy
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk
+    - name: Lint with clippy
+      run: cargo ndk -t x86_64 clippy -p windo-android-view -p windo-android-view-demo --all-targets -- -Dwarnings
+    - name: Lint windo with the android-view feature
+      run: cargo ndk -t x86_64 clippy -p windo --features android-view --all-targets -- -Dwarnings
+    - name: Check that the android-view feature conflicts with the activity features
+      run: |
+        for feature in android-native-activity android-game-activity; do
+          if output=$(cargo ndk -t x86_64 check -p windo --features "android-view,$feature" 2>&1) ||
+            ! grep -q "the \`android-view\` feature can't be enabled" <<< "$output"; then
+            echo "$output"
+            exit 1
+          fi
+        done
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 17
+    - name: Build the demo APK
+      working-directory: windo-android-view-demo
+      run: ./gradlew assembleDebug
+
   cargo-deny:
     name: Run cargo-deny
     runs-on: ubuntu-latest
