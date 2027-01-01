@@ -37,6 +37,7 @@ use windo_core::window::{
 
 use crate::keycodes;
 use crate::safe_area::{self, SafeAreaInsets};
+use crate::theme::query_theme;
 
 static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
 
@@ -119,6 +120,7 @@ pub struct EventLoop {
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
     last_safe_area: SafeAreaInsets,
+    last_theme: Option<Theme>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -162,6 +164,7 @@ impl EventLoop {
                 exit: Cell::new(false),
                 redraw_requester: RedrawRequester::new(&redraw_flag, android_app.create_waker()),
                 event_loop_proxy,
+                theme_override: Default::default(),
             },
             redraw_flag,
             loop_running: false,
@@ -171,6 +174,7 @@ impl EventLoop {
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
             last_safe_area: SafeAreaInsets::default(),
+            last_theme: query_theme(android_app),
         })
     }
 
@@ -238,6 +242,17 @@ impl EventLoop {
                         };
 
                         app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                    }
+
+                    let current_theme = query_theme(&self.android_app);
+                    if current_theme != self.last_theme {
+                        self.last_theme = current_theme;
+                        let overridden =
+                            self.window_target.theme_override.lock().unwrap().is_some();
+                        if let Some(theme) = current_theme.filter(|_| !overridden) {
+                            let event = event::WindowEvent::ThemeChanged(theme);
+                            app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                        }
                     }
                 },
                 MainEvent::LowMemory => {
@@ -784,6 +799,8 @@ pub struct ActiveEventLoop {
     exit: Cell<bool>,
     redraw_requester: RedrawRequester,
     event_loop_proxy: Arc<EventLoopProxy>,
+    /// Shared with the window, and set by `Window::set_theme`.
+    theme_override: Arc<Mutex<Option<Theme>>>,
 }
 
 impl ActiveEventLoop {
@@ -820,7 +837,7 @@ impl RootActiveEventLoop for ActiveEventLoop {
     }
 
     fn system_theme(&self) -> Option<Theme> {
-        None
+        query_theme(&self.app)
     }
 
     fn listen_device_events(&self, _allowed: DeviceEvents) {}
@@ -875,6 +892,7 @@ pub struct Window {
     app: AndroidApp,
     ime_capabilities: Mutex<Option<ImeCapabilities>>,
     redraw_requester: RedrawRequester,
+    theme_override: Arc<Mutex<Option<Theme>>>,
 }
 
 impl Window {
@@ -889,12 +907,15 @@ impl Window {
             _ => panic!("Unknown WindowType"),
         }
 
+        *el.theme_override.lock().unwrap() = window_attrs.preferred_theme;
+
         // FIXME this ignores the rest of the requested window attributes
 
         Ok(Self {
             app: el.app.clone(),
             ime_capabilities: Default::default(),
             redraw_requester: el.redraw_requester.clone(),
+            theme_override: el.theme_override.clone(),
         })
     }
 
@@ -1130,10 +1151,13 @@ impl CoreWindow for Window {
         Err(NotSupportedError::new("set_cursor_hittest is not supported").into())
     }
 
-    fn set_theme(&self, _theme: Option<Theme>) {}
+    fn set_theme(&self, theme: Option<Theme>) {
+        *self.theme_override.lock().unwrap() = theme;
+    }
 
     fn theme(&self) -> Option<Theme> {
-        None
+        let theme_override = *self.theme_override.lock().unwrap();
+        theme_override.or_else(|| query_theme(&self.app))
     }
 
     fn set_content_protected(&self, _protected: bool) {}

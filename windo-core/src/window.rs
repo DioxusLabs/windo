@@ -437,7 +437,9 @@ impl WindowAttributes {
     /// - **Wayland:** This controls only CSD. When using `None` it'll try to use dbus to get the
     ///   system preference. When explicit theme is used, this will avoid dbus all together.
     /// - **x11:** Build window with `_GTK_THEME_VARIANT` hint set to `dark` or `light`.
-    /// - **iOS / Android / Web / x11 / Orbital:** Ignored.
+    /// - **Android:** Only affects [`Window::theme`] and whether `ThemeChanged` is sent, not the
+    ///   appearance of the system bars.
+    /// - **iOS / Web / x11 / Orbital:** Ignored.
     #[inline]
     pub fn with_theme(mut self, theme: Option<Theme>) -> Self {
         self.preferred_theme = theme;
@@ -1558,7 +1560,9 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///   get the system preference.
     /// - **X11:** Sets `_GTK_THEME_VARIANT` hint to `dark` or `light` and if `None` is used, it
     ///   will default to  [`Theme::Dark`].
-    /// - **iOS / Android / Web / Orbital:** Unsupported.
+    /// - **Android:** Only affects [`Window::theme`] and whether `ThemeChanged` is sent, not the
+    ///   appearance of the system bars.
+    /// - **iOS / Web / Orbital:** Unsupported.
     fn set_theme(&self, theme: Option<Theme>);
 
     /// Returns the current window theme.
@@ -1567,7 +1571,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / x11 / Orbital:** Unsupported.
+    /// - **iOS / x11 / Orbital:** Unsupported.
     /// - **Wayland:** Only returns theme overrides.
     fn theme(&self) -> Option<Theme>;
 

@@ -575,7 +575,9 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / X11 / Wayland / Orbital:** Unsupported.
+    /// - **Android:** Only delivered while the activity is running if `uiMode` is included in
+    ///   `android:configChanges`; otherwise Android recreates the activity.
+    /// - **iOS / X11 / Wayland / Orbital:** Unsupported.
     ThemeChanged(Theme),
 
     /// The window has been occluded (completely hidden from view).
