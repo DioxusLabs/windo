@@ -177,6 +177,9 @@ impl TextModel {
     /// Updates the model to `new`, returning what the application has to do to follow.
     fn apply(&mut self, new: &EditorState) -> Vec<ImeAction> {
         let mut actions = Vec::new();
+        if let Some(cursor) = self.unreported_cursor(new) {
+            self.move_cursor(cursor, &mut actions);
+        }
         if !self.apply_preedit(new, &mut actions) {
             self.apply_edit(new, &mut actions);
             if !self.selection_matches(new) {
@@ -184,6 +187,32 @@ impl TextModel {
             }
         }
         actions
+    }
+
+    /// Where the IME moved the cursor to before making an edit.
+    ///
+    /// `GameTextInput` doesn't report it when the IME only changes the selection, so we learn about
+    /// it with the next edit.
+    fn unreported_cursor(&self, new: &EditorState) -> Option<usize> {
+        if !self.preedit.is_empty() || !self.selection.is_empty() || self.text == new.text {
+            return None;
+        }
+
+        if let Some(composing) = &new.composing {
+            let before = &new.text[..composing.start];
+            let after = &new.text[composing.end..];
+            if self.text.strip_prefix(before) == Some(after) {
+                return Some(composing.start);
+            }
+        }
+
+        let before = &new.text[..new.selection.start];
+        let after = &new.text[new.selection.end..];
+        let text_before = self.text.strip_suffix(after)?;
+        let deleted_after_cursor = before == &self.text[..self.selection.start];
+        let inserted_or_deleted =
+            before.starts_with(text_before) || text_before.starts_with(before);
+        (!deleted_after_cursor && inserted_or_deleted).then_some(text_before.len())
     }
 
     /// Handles text being composed at the cursor, possibly after committing some text.
@@ -785,9 +814,9 @@ mod tests {
 
     #[test]
     fn composition_grows_into_committed_text() {
-        let mut model = model("hel|");
-        check(&mut model, "hel[lo|]", &[preedit("lo", 2)]);
-        check(&mut model, "[hello|]", &[commit("lo")]);
+        let mut model = model("he|");
+        check(&mut model, "he[llo|]", &[preedit("llo", 3)]);
+        check(&mut model, "[hello|]", &[commit("llo")]);
     }
 
     #[test]
@@ -816,6 +845,15 @@ mod tests {
         let mut model = model("one two|");
         check(&mut model, "one <two>", &[]);
         check(&mut model, "one |", &[delete(3, 0)]);
+    }
+
+    #[test]
+    fn edit_after_unreported_cursor_move() {
+        const LEFT: ImeAction = ImeAction::ARROW_LEFT;
+        check(&mut model("한국|"), "한[ㄱ|]국", &[LEFT, preedit("ㄱ", 3)]);
+        check(&mut model("中古|"), "中x|古", &[LEFT, commit("x")]);
+        check(&mut model("abc|"), "a|c", &[LEFT, delete(1, 0)]);
+        check(&mut model("a|b"), "ab |", &[ImeAction::ARROW_RIGHT, commit(" ")]);
     }
 
     #[test]
