@@ -101,12 +101,14 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - **Android:** With `NativeActivity`, this is only emitted when the system moves or resizes
-    ///   the activity's content view. Changes that don't affect its layout, such as the keyboard
-    ///   opening in an edge-to-edge window, may not be reported. With `GameActivity`, the keyboard
-    ///   covering the surface without resizing it is only reported if the window doesn't fit system
-    ///   windows, see [`WindowCompat.setDecorFitsSystemWindows`]. In both cases,
-    ///   [`Window::safe_area`] still returns the current insets.
+    /// - **Android:** The keyboard opening or closing is not always reported, although
+    ///   [`Window::safe_area`] still returns the current insets. To receive these events, use
+    ///   `GameActivity` with an edge-to-edge window, see
+    ///   [`WindowCompat.setDecorFitsSystemWindows`].
+    ///   - `GameActivity`: Not reported if the window isn't edge-to-edge and the keyboard covers
+    ///     the surface without resizing it.
+    ///   - `NativeActivity`: Only changes that move or resize the activity's content view are
+    ///     reported. The keyboard usually doesn't do that in an edge-to-edge window.
     /// - **iOS:** When the keyboard animates, this is emitted once with the keyboard's final
     ///   position, not for each frame of the animation.
     /// - **macOS / Orbital / Wayland / Web / Windows / X11:** Unsupported.
