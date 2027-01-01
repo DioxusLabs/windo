@@ -1,7 +1,7 @@
 [workspace]
 default-members = ["windo"]
 exclude = ["text-input-parley"]
-members = ["text-input-client", "windo*", "windo-android-view/demo"]
+members = ["text-input-client", "windo*"]
 resolver = "3"
 
 [workspace.package]

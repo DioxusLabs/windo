@@ -1,9 +1,11 @@
 plugins {
     id 'com.android.application'
+    id 'org.mozilla.rust-android-gradle.rust-android'
 }
 
 android {
     compileSdk = 37
+    ndkVersion = '27.3.13750724'
 
     defaultConfig {
         applicationId "dev.dioxus.windo.demo"
@@ -33,6 +35,17 @@ android {
         targetCompatibility JavaVersion.VERSION_1_8
     }
     namespace = "dev.dioxus.windo.demo"
+}
+
+cargo {
+    module = '..'
+    targetDirectory = '../../target'
+    libname = 'main'
+    // Set `rust.targets` in `local.properties` to build for other or fewer targets.
+    targets = ['arm64', 'x86_64']
+    pythonCommand = 'python3'
+    // The binary is only for `dx`.
+    extraCargoBuildArguments = ['--lib']
 }
 
 dependencies {
