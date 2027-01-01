@@ -450,7 +450,7 @@ impl windo_appkit::EventLoopBuilderExtMacOS for EventLoopBuilder {
 }
 
 #[cfg(ios_platform)]
-impl winit_uikit::EventLoopBuilderExtIOS for EventLoopBuilder {
+impl windo_uikit::EventLoopBuilderExtIOS for EventLoopBuilder {
     #[inline]
     fn with_default_delegate(&mut self, enable: bool) -> &mut Self {
         self.platform_specific.default_delegate = enable;

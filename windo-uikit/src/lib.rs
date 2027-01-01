@@ -93,10 +93,10 @@
 //!
 //! Windo usually handles everything related to the lifecycle events of the application. Sometimes,
 //! though, you might want to access some of the more niche stuff that [the application
-//! delegate][app-delegate] provides. This functionality is not exposed directly in Winit, since it
-//! would increase the API surface by quite a lot. Instead, Winit only installs a minimal default
+//! delegate][app-delegate] provides. This functionality is not exposed directly in Windo, since it
+//! would increase the API surface by quite a lot. Instead, Windo only installs a minimal default
 //! `UIApplicationDelegate` (to forward
-//! [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls]),
+//! [`ApplicationHandler::open_urls`][windo_core::application::ApplicationHandler::open_urls]),
 //! which can be disabled via [`EventLoopBuilderExtIOS::with_default_delegate`] so you can set up a
 //! custom one in a nib file instead.
 //!
@@ -117,9 +117,9 @@ use std::os::raw::c_void;
 use objc2::MainThreadMarker;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use winit_core::application::OpenUrlsStatus;
-use winit_core::monitor::{MonitorHandle, VideoMode};
-use winit_core::window::{PlatformWindowAttributes, Window};
+use windo_core::application::OpenUrlsStatus;
+use windo_core::monitor::{MonitorHandle, VideoMode};
+use windo_core::window::{PlatformWindowAttributes, Window};
 
 pub use self::event_loop::{EventLoop, PlatformSpecificEventLoopAttributes};
 use self::monitor::MonitorHandle as UIKitMonitorHandle;
@@ -127,10 +127,10 @@ use self::window::Window as UIKitWindow;
 
 /// Additional methods on `EventLoopBuilder` that are specific to iOS.
 pub trait EventLoopBuilderExtIOS {
-    /// Used to control whether Winit installs a default `UIApplicationDelegate`.
+    /// Used to control whether Windo installs a default `UIApplicationDelegate`.
     ///
     /// The default delegate forwards URL, deep-link, and file-open events to
-    /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+    /// [`ApplicationHandler::open_urls`][windo_core::application::ApplicationHandler::open_urls].
     ///
     /// Enabled by default.
     fn with_default_delegate(&mut self, enable: bool) -> &mut Self;
@@ -476,7 +476,7 @@ pub enum StatusBarStyle {
 }
 
 /// Forward URLs received by a custom `UIApplicationDelegate` or `UISceneDelegate` into
-/// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+/// [`ApplicationHandler::open_urls`][windo_core::application::ApplicationHandler::open_urls].
 ///
 /// Must be called on the main thread. Returns [`OpenUrlsStatus::Handled`] if the application
 /// handler synchronously handled the URLs, or [`OpenUrlsStatus::Ignored`] if not handled, queued,

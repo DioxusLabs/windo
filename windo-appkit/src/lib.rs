@@ -14,8 +14,8 @@
 //!
 //! [reopen]: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/1428638-applicationshouldhandlereopen?language=objc
 //!
-//! Instead, Winit only installs a minimal default `NSApplicationDelegate` (to forward
-//! [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls]) when
+//! Instead, Windo only installs a minimal default `NSApplicationDelegate` (to forward
+//! [`ApplicationHandler::open_urls`][windo_core::application::ApplicationHandler::open_urls]) when
 //! no delegate is set, which can be disabled via
 //! [`EventLoopBuilderExtMacOS::with_default_delegate`] or replaced directly via
 //! `NSApplication::setDelegate`, as outlined in the following example (see
@@ -92,7 +92,7 @@ use std::os::raw::c_void;
 use objc2::MainThreadMarker;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-use winit_core::application::OpenUrlsStatus;
+use windo_core::application::OpenUrlsStatus;
 #[doc(inline)]
 pub use windo_core::application::macos::ApplicationHandlerExtMacOS;
 use windo_core::event_loop::ActiveEventLoop;
@@ -612,11 +612,11 @@ pub trait EventLoopBuilderExtMacOS {
     /// The default behavior is to ignore other applications and activate when launched.
     fn with_activate_ignoring_other_apps(&mut self, ignore: bool) -> &mut Self;
 
-    /// Used to control whether Winit installs a default `NSApplicationDelegate` when none is
+    /// Used to control whether Windo installs a default `NSApplicationDelegate` when none is
     /// already set.
     ///
     /// The default delegate forwards URL, deep-link, and file-open events to
-    /// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+    /// [`ApplicationHandler::open_urls`][windo_core::application::ApplicationHandler::open_urls].
     ///
     /// Enabled by default.
     fn with_default_delegate(&mut self, enable: bool) -> &mut Self;
@@ -757,7 +757,7 @@ pub enum BlurMaterial {
 }
 
 /// Forward URLs received by a custom `NSApplicationDelegate` into
-/// [`ApplicationHandler::open_urls`][winit_core::application::ApplicationHandler::open_urls].
+/// [`ApplicationHandler::open_urls`][windo_core::application::ApplicationHandler::open_urls].
 ///
 /// Must be called on the main thread after the `EventLoop` has been created. Returns
 /// [`OpenUrlsStatus::Handled`] if the application handler synchronously handled the URLs, or

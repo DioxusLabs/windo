@@ -16,12 +16,12 @@ use objc2_core_foundation::{
     kCFRunLoopCommonModes,
 };
 use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIView, UIWindow};
-use winit_common::core_foundation::EventLoopProxy;
-use winit_common::event_handler::EventHandler;
-use winit_core::application::{ApplicationHandler, OpenUrlsStatus};
-use winit_core::event::{StartCause, SurfaceSizeWriter, WindowEvent};
-use winit_core::event_loop::ControlFlow;
-use winit_core::window::WindowId;
+use windo_common::core_foundation::EventLoopProxy;
+use windo_common::event_handler::EventHandler;
+use windo_core::application::{ApplicationHandler, OpenUrlsStatus};
+use windo_core::event::{StartCause, SurfaceSizeWriter, WindowEvent};
+use windo_core::event_loop::ControlFlow;
+use windo_core::window::WindowId;
 
 use crate::event_loop::ActiveEventLoop;
 use crate::view::WinitView;
