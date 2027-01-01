@@ -287,6 +287,30 @@ jobs:
         RUSTFLAGS: '--deny=warnings'
         RUSTDOCFLAGS: '--deny=warnings --cfg=docsrs --cfg=unreleased_changelogs'
 
+  android-view:
+    name: Android View backend and demo APK
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v6
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-linux-android
+        components: clippy
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk
+    - name: Lint with clippy
+      run: cargo ndk -t x86_64 clippy -p windo-android-view -p windo-android-view-demo --all-targets -- -Dwarnings
+    - name: Build the demo library
+      run: cargo ndk -t x86_64 -o windo-android-view/demo/java/src/main/jniLibs build -p windo-android-view-demo
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 17
+    - name: Build the demo APK
+      run: ./gradlew :windo-android-view-demo:assembleDebug
+
   cargo-deny:
     name: Run cargo-deny
     runs-on: ubuntu-latest
