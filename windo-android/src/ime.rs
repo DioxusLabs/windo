@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use android_activity::input::{ImeOptions, InputType, TextInputAction, TextInputState, TextSpan};
 use android_activity::{AndroidApp, AndroidAppWaker};
 use jni::errors::Result as JniResult;
-use jni::objects::JString;
-use jni::sys::jobject;
-use jni::{JavaVM, bind_java_type};
+use jni::objects::{JObject, JString, JValue};
+use jni::sys::{jint, jobject};
+use jni::{Env, JavaVM, bind_java_type, jni_sig, jni_str};
 use tracing::warn;
 use windo_core::event::Ime;
 use windo_core::keyboard::{KeyCode, NamedKey};
@@ -45,6 +45,13 @@ bind_java_type! {
     },
     methods {
         fn restart_input(view: View),
+        fn update_selection(
+            view: View,
+            sel_start: jint,
+            sel_end: jint,
+            candidates_start: jint,
+            candidates_end: jint,
+        ),
     }
 }
 
@@ -536,6 +543,9 @@ impl ImeHandler {
             state.show_soft_input(&self.app);
             state.set_editor_state(&self.app);
             state.show_on_applied = true;
+        } else if has_focus && state.capabilities.is_some() && state.model.preedit.is_empty() {
+            // Android starts input again, so the IME has to be told where the cursor is now.
+            state.set_editor_state(&self.app);
         }
     }
 
@@ -577,15 +587,28 @@ impl ImeHandler {
         if std::mem::take(&mut state.restart_pending) && state.has_focus && state.editor == editor {
             self.app.run_on_java_main_thread(Box::new({
                 let app = self.app.clone();
+                let selection = text.selection;
+                let show = std::mem::take(&mut state.show_on_applied);
                 move || {
-                    if let Err(err) = restart_input(&app) {
+                    if let Err(err) = restart_input(&app, selection) {
                         warn!("Failed to restart the IME: {err}");
+                    }
+                    // Android can drop requests to show the keyboard made before the restart.
+                    if show {
+                        app.show_soft_input(true);
                     }
                 }
             }));
-            if std::mem::take(&mut state.show_on_applied) {
-                state.show_soft_input(&self.app);
-            }
+        } else if state.editor != editor {
+            self.app.run_on_java_main_thread(Box::new({
+                let app = self.app.clone();
+                let (selection, compose_region) = (text.selection, text.compose_region);
+                move || {
+                    if let Err(err) = update_selection(&app, selection, compose_region) {
+                        warn!("Failed to report the cursor to the IME: {err}");
+                    }
+                }
+            }));
         }
 
         let actions = state.model.apply(&editor);
@@ -643,8 +666,56 @@ impl ImeHandler {
 
 /// Makes the IME abandon its composition and look at the text and editor info again.
 ///
+/// `GameTextInput` only does this itself since version 4.4. Before that, it also doesn't tell the
+/// IME where the cursor is when input starts, which makes some IMEs misplace it.
+fn restart_input(app: &AndroidApp, selection: TextSpan) -> JniResult<()> {
+    with_input_method_manager(app, |env, activity, view, input_method_manager| {
+        // The IME may start input again later, so `updateSelection` isn't enough.
+        let editor_info = env
+            .call_method(
+                activity,
+                jni_str!("getImeEditorInfo"),
+                jni_sig!("()Landroid/view/inputmethod/EditorInfo;"),
+                &[],
+            )?
+            .l()?;
+        for (field, offset) in [
+            (jni_str!("initialSelStart"), selection.start),
+            (jni_str!("initialSelEnd"), selection.end),
+        ] {
+            env.set_field(&editor_info, field, jni_sig!("I"), JValue::Int(offset as jint))?;
+        }
+        input_method_manager.restart_input(env, view)
+    })
+}
+
+/// Tells the IME where the cursor and the text being composed are.
+///
 /// `GameTextInput` only does this itself since version 4.4.
-fn restart_input(app: &AndroidApp) -> JniResult<()> {
+fn update_selection(
+    app: &AndroidApp,
+    selection: TextSpan,
+    compose_region: Option<TextSpan>,
+) -> JniResult<()> {
+    let (compose_start, compose_end) =
+        compose_region.map_or((-1, -1), |region| (region.start as jint, region.end as jint));
+    with_input_method_manager(app, |env, _, view, input_method_manager| {
+        input_method_manager.update_selection(
+            env,
+            view,
+            selection.start as jint,
+            selection.end as jint,
+            compose_start,
+            compose_end,
+        )
+    })
+}
+
+/// Calls `f` with the activity, its focused view and the `InputMethodManager`, if there are any.
+fn with_input_method_manager(
+    app: &AndroidApp,
+    f: impl FnOnce(&mut Env<'_>, &JObject<'_>, &View<'_>, &InputMethodManager<'_>) -> JniResult<()>,
+) -> JniResult<()> {
     let vm_ptr = app.vm_as_ptr();
     let activity_ptr: jobject = app.activity_as_ptr().cast();
     if vm_ptr.is_null() || activity_ptr.is_null() {
@@ -666,7 +737,8 @@ fn restart_input(app: &AndroidApp) -> JniResult<()> {
         if service.is_null() {
             return Ok(());
         }
-        env.cast_local::<InputMethodManager>(service)?.restart_input(env, &view)
+        let input_method_manager = env.cast_local::<InputMethodManager>(service)?;
+        f(env, &activity, &view, &input_method_manager)
     })
 }
 
