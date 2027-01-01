@@ -1,4 +1,4 @@
-//! A demonstration of embedding a winit window in an existing X11 application.
+//! A demonstration of embedding a windo window in an existing X11 application.
 use std::error::Error;
 
 #[cfg(x11_platform)]

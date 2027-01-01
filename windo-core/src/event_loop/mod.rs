@@ -204,7 +204,7 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
 
     /// Change if or when [`DeviceEvent`]s are captured.
     ///
-    /// Since the [`DeviceEvent`] capture can lead to high CPU usage for unfocused windows, winit
+    /// Since the [`DeviceEvent`] capture can lead to high CPU usage for unfocused windows, windo
     /// will ignore them by default for unfocused windows on Linux/BSD. This method allows changing
     /// this at runtime to explicitly capture them again.
     ///
@@ -333,10 +333,10 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     /// initiated by the same application or a different application. However, if the user wants to
     /// have some kind of special handling for internal drag-and-drop, they will currently need
     /// to implement it via workaround. On all systems where drag-and-drop is implemented in
-    /// Winit, the application can make the assumption that only a single drag operation can
+    /// Windo, the application can make the assumption that only a single drag operation can
     /// occur at one time. Therefore, if `DragEntered` is received between calling this method
     /// and receiving `OutgoingDragDropped`, then you can assume that it's the same drag.
-    /// In theory, Wayland allows multiple simultaneous drag operations at a time, but Winit does
+    /// In theory, Wayland allows multiple simultaneous drag operations at a time, but Windo does
     /// not currently guarantee that this is supported correctly for either internal or external
     /// drag.
     ///
@@ -640,7 +640,7 @@ pub enum DeviceEvents {
     Never,
 }
 
-/// A unique identifier of the winit's async request.
+/// A unique identifier of the windo's async request.
 ///
 /// This could be used to identify the async request once it's done
 /// and a specific action must be taken.

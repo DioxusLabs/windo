@@ -485,7 +485,7 @@ impl EventProcessor {
             // over our window. We emit HoveredFile in response; while the macOS backend
             // does that upon a drag entering, XDND doesn't have access to the actual drop
             // data until this event. For parity with other platforms, we only emit
-            // `HoveredFile` the first time, though if winit's API is later extended to
+            // `HoveredFile` the first time, though if windo's API is later extended to
             // supply position updates with `HoveredFile` or another event, implementing
             // that here would be trivial.
 
@@ -982,7 +982,7 @@ impl EventProcessor {
             // applied on all WMs. KWin doesn't need this, but Xfwm does. The hack
             // should not be run on other WMs, since tiling WMs constrain the window
             // size, making the resize fail. This would cause an endless stream of
-            // XResizeWindow requests, making Xorg, the winit client, and the WM
+            // XResizeWindow requests, making Xorg, the windo client, and the WM
             // consume 100% of CPU.
             if let Some(adjusted_size) = shared_state_lock.dpi_adjusted {
                 if new_surface_size == adjusted_size || !util::wm_name_is_one_of(&["Xfwm4"]) {
@@ -1402,7 +1402,7 @@ impl EventProcessor {
             {
                 let delta = (x - info.position) / info.increment;
                 info.position = x;
-                // X11 vertical scroll coordinates are opposite to winit's
+                // X11 vertical scroll coordinates are opposite to windo's
                 let delta = match info.orientation {
                     ScrollOrientation::Horizontal => {
                         MouseScrollDelta::LineDelta(-delta as f32, 0.0)
@@ -1880,7 +1880,7 @@ impl EventProcessor {
             );
 
             // NOTE: we use active window since generally sub windows don't have keyboard input,
-            // and winit assumes that unfocused window doesn't have modifiers.
+            // and windo assumes that unfocused window doesn't have modifiers.
             let window_id = match self.active_window.map(mkwid) {
                 Some(window_id) => window_id,
                 None => return,

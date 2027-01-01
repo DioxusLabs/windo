@@ -834,7 +834,7 @@ unsafe fn set_high_resolution_timer(timer: RawHandle, timeout: Duration) -> Resu
 /// Implementation detail of [EventLoop::wait_for_messages].
 ///
 /// Does actual system-level waiting and doesn't process any messages itself,
-/// including winits internal notifications about waiting and new messages arrival.
+/// including windo's internal notifications about waiting and new messages arrival.
 fn wait_for_messages_impl(
     high_resolution_timer: &mut Option<OwnedHandle>,
     control_flow: ControlFlow,
@@ -1235,7 +1235,7 @@ unsafe fn reposition_owned_windows(parent: HWND) {
             return true.into(); // continue enumeration
         }
 
-        // Only winit's own windows keep a `WindowData` pointer in `GWL_USERDATA`, so skip any
+        // Only windo's own windows keep a `WindowData` pointer in `GWL_USERDATA`, so skip any
         // owned window that runs a different window procedure (dialogs, tooltips, helpers)
         let window_proc = unsafe { util::get_window_long(hwnd, GWL_WNDPROC) };
         if window_proc != public_window_callback as *const () as isize {

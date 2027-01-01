@@ -113,7 +113,7 @@ pub fn to_physical_key(keycode: Keycode) -> PhysicalKey {
 
         Keycode::Plus => KeyCode::Equal,
         Keycode::Minus => KeyCode::Minus,
-        // Winit doesn't differentiate both '+' and '=', considering they are usually
+        // Windo doesn't differentiate both '+' and '=', considering they are usually
         // on the same physical key
         Keycode::Equals => KeyCode::Equal,
         Keycode::Semicolon => KeyCode::Semicolon,
@@ -124,7 +124,7 @@ pub fn to_physical_key(keycode: Keycode) -> PhysicalKey {
         Keycode::Apostrophe => KeyCode::Quote,
         Keycode::Grave => KeyCode::Backquote,
 
-        // Winit doesn't expose a SysRq code, so map to PrintScreen since it's
+        // Windo doesn't expose a SysRq code, so map to PrintScreen since it's
         // usually the same physical key
         Keycode::Sysrq => KeyCode::PrintScreen,
         // These are usually the same (Pause/Break)

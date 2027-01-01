@@ -183,7 +183,7 @@ pub trait EventLoopBuilderExtWindows {
 
     /// Whether to enable process-wide DPI awareness.
     ///
-    /// By default, `winit` will attempt to enable process-wide DPI awareness. If
+    /// By default, `windo` will attempt to enable process-wide DPI awareness. If
     /// that's undesirable, you can disable it with this function.
     ///
     /// # Example
@@ -205,7 +205,7 @@ pub trait EventLoopBuilderExtWindows {
     fn with_dpi_aware(&mut self, dpi_aware: bool) -> &mut Self;
 
     /// A callback to be executed before dispatching a win32 message to the window procedure.
-    /// Return true to disable winit's internal message dispatching.
+    /// Return true to disable windo's internal message dispatching.
     ///
     /// # Example
     ///
@@ -554,10 +554,10 @@ impl WindowAttributesWindows {
 
     /// Enables or disables drag and drop support (enabled by default). Will interfere with other
     /// crates that use multi-threaded COM API (`CoInitializeEx` with `COINIT_MULTITHREADED`
-    /// instead of `COINIT_APARTMENTTHREADED`) on the same thread. Note that winit may still
+    /// instead of `COINIT_APARTMENTTHREADED`) on the same thread. Note that windo may still
     /// attempt to initialize COM API regardless of this option. Currently only fullscreen mode
     /// does that, but there may be more in the future. If you need COM API with
-    /// `COINIT_MULTITHREADED` you must initialize it before calling any winit functions. See <https://docs.microsoft.com/en-us/windows/win32/api/objbase/nf-objbase-coinitialize#remarks> for more information.
+    /// `COINIT_MULTITHREADED` you must initialize it before calling any windo functions. See <https://docs.microsoft.com/en-us/windows/win32/api/objbase/nf-objbase-coinitialize#remarks> for more information.
     pub fn with_drag_and_drop(mut self, flag: bool) -> Self {
         self.drag_and_drop = flag;
         self

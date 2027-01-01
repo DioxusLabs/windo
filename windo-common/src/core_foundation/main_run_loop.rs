@@ -70,7 +70,7 @@ impl MainRunLoop {
     /// As an example, let's assume that we receive two events from the user, a mouse click which we
     /// handled by queuing it, and a window resize which we handled immediately. If we allowed
     /// AppKit to choose the ordering when queuing the mouse event, it might get put in the back of
-    /// the queue, and the events would appear out of order to the user of Winit. So we must instead
+    /// the queue, and the events would appear out of order to the user of Windo. So we must instead
     /// put the event at the very front of the queue, to be handled as soon as possible after
     /// handling whatever event it's currently handling.
     pub fn queue_closure(&self, closure: impl FnOnce() + 'static) {
@@ -96,11 +96,11 @@ impl MainRunLoop {
         // There are a few common modes (`kCFRunLoopCommonModes`) defined by Cocoa:
         // - `NSDefaultRunLoopMode`, alias of `kCFRunLoopDefaultMode`.
         // - `NSEventTrackingRunLoopMode`, used when mouse-dragging and live-resizing a window.
-        // - `NSModalPanelRunLoopMode`, used when running a modal inside the Winit event loop.
+        // - `NSModalPanelRunLoopMode`, used when running a modal inside the Windo event loop.
         // - `NSConnectionReplyMode`: TODO.
         //
         // We only want to run event handlers in the default mode, as we support running a blocking
-        // modal inside a Winit event handler (see [#1779]) which outrules the modal panel mode, and
+        // modal inside a Windo event handler (see [#1779]) which outrules the modal panel mode, and
         // resizing such panel window enters the event tracking run loop mode, so we can't directly
         // trigger events inside that mode either.
         //

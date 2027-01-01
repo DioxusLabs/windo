@@ -45,7 +45,7 @@ use crate::types::xdg_toplevel_icon_manager::XdgToplevelIconManagerState;
 use crate::window::WindowState;
 use crate::window::handles::WindowRequests;
 
-/// Winit's Wayland state.
+/// Windo's Wayland state.
 #[derive(Debug)]
 pub struct WinitState {
     /// The WlRegistry.
@@ -408,7 +408,7 @@ impl WinitState {
             .unwrap()
             .configure_xdg_toplevel(configure, &self.shm, &self.subcompositor_state);
 
-        // NOTE: configure demands wl_surface::commit, however winit doesn't commit on behalf of
+        // NOTE: configure demands wl_surface::commit, however windo doesn't commit on behalf of
         // the users, since it can break a lot of things, thus it'll ask users to redraw instead.
         self.window_requests
             .get_mut()
@@ -477,7 +477,7 @@ impl PopupHandler for WinitState {
         self.window_compositor_updates[index].resized |=
             window.lock().unwrap().configure_popup(configure);
 
-        // NOTE: configure demands wl_surface::commit, however winit doesn't commit on behalf of the
+        // NOTE: configure demands wl_surface::commit, however windo doesn't commit on behalf of the
         // users, since it can break a lot of things, thus it'll ask users to redraw instead
         self.window_requests
             .get_mut()
@@ -566,7 +566,7 @@ impl CompositorHandler for WinitState {
         _: &WlSurface,
         _: wayland_client::protocol::wl_output::Transform,
     ) {
-        // TODO(kchibisov) we need to expose it somehow in winit.
+        // TODO(kchibisov) we need to expose it somehow in windo.
     }
 
     fn surface_enter(

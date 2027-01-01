@@ -34,7 +34,7 @@ pub fn raw_keycode_to_physicalkey(keycode: u32) -> PhysicalKey {
 pub fn scancode_to_physicalkey(scancode: u32) -> PhysicalKey {
     // The keycode values are taken from linux/include/uapi/linux/input-event-codes.h, as
     // libxkbcommon's documentation seems to suggest that the keycode values we're interested in
-    // are defined by the Linux kernel. If Winit programs end up being run on other Unix-likes,
+    // are defined by the Linux kernel. If Windo programs end up being run on other Unix-likes,
     // I can only hope they agree on what the keycodes mean.
     //
     // The mapping here is heavily influenced by Firefox' and Chromium's sources:

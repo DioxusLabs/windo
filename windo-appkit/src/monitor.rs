@@ -315,7 +315,7 @@ pub(crate) fn get_display_id(screen: &NSScreen) -> u32 {
 
 /// Core graphics screen coordinates are relative to the top-left corner of
 /// the so-called "main" display, with y increasing downwards - which is
-/// exactly what we want in Winit.
+/// exactly what we want in Windo.
 ///
 /// However, `NSWindow` and `NSScreen` changes these coordinates to:
 /// 1. Be relative to the bottom-left corner of the "main" screen.

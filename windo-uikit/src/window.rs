@@ -83,7 +83,7 @@ impl WinitUIWindow {
         // (`application:willFinishLaunchingWithOptions:` at the earliest), otherwise you'll run
         // into very confusing issues with the window not being properly activated.
         //
-        // Winit ensures this by not allowing access to `ActiveEventLoop` before handling events.
+        // Windo ensures this by not allowing access to `ActiveEventLoop` before handling events.
         let this: Retained<Self> = unsafe { msg_send![mtm.alloc(), initWithFrame: frame] };
 
         this.setRootViewController(Some(view_controller));
@@ -110,7 +110,7 @@ impl WinitUIWindow {
         this
     }
 
-    /// The id of the winit window whose focus follows this `UIWindow`'s key status: the topmost
+    /// The id of the windo window whose focus follows this `UIWindow`'s key status: the topmost
     /// view controller presented on the root view controller, i.e. the topmost dialog, or the root
     /// view controller itself if no dialog is presented.
     fn focused_window_id(&self) -> Option<WindowId> {

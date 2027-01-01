@@ -20,7 +20,7 @@ pub trait EventLoopExtRunOnDemand: std::fmt::Debug {
     /// `EventLoop` (by using [`exit()`]) and so the event loop can be re-run after it has exit.
     ///
     /// It's expected that each run of the loop will be for orthogonal instantiations of your
-    /// Winit application, but internally each instantiation may re-use some common window
+    /// Windo application, but internally each instantiation may re-use some common window
     /// system resources, such as a display server connection.
     ///
     /// This API is not designed to run an event loop in bursts that you can exit from and return

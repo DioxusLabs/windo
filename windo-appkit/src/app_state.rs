@@ -161,7 +161,7 @@ impl AppState {
         // If the application is being launched via `EventLoop::pump_app_events()` then we'll
         // want to stop the app once it is launched (and return to the external loop)
         //
-        // In this case we still want to consider Winit's `EventLoop` to be "running",
+        // In this case we still want to consider Windo's `EventLoop` to be "running",
         // so we call `start_running()` above.
         if self.stop_on_launch.get() {
             // NOTE: the original idea had been to only stop the underlying `RunLoop`

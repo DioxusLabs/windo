@@ -73,7 +73,7 @@ pub(crate) struct EventLoopRunner {
     pub(crate) source_drag: Cell<Option<SourceDrag>>,
 
     /// `DoDragDrop` is blocking and synchronous, so we wait until after the application returns
-    /// control to winit before actually calling into the OS to initiate the drag. This prevents
+    /// control to windo before actually calling into the OS to initiate the drag. This prevents
     /// the event loop from being re-entrant if we are doing an internal drag operation, since if
     /// we handled this inside `ActiveEventLoop::start_drag` then all the `WindowEvent::Drag*`
     /// events would be buffered until `DoDragDrop` returns, preventing the application from

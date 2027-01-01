@@ -486,9 +486,9 @@ impl EventLoop {
             },
             InputEvent::KeyEvent(key) => {
                 match key.key_code() {
-                    // Flag keys related to volume as unhandled. While winit does not have a way for
+                    // Flag keys related to volume as unhandled. While windo does not have a way for
                     // applications to configure what keys to flag as handled,
-                    // this appears to be a good default until winit
+                    // this appears to be a good default until windo
                     // can be configured.
                     Keycode::VolumeUp | Keycode::VolumeDown | Keycode::VolumeMute
                         if self.ignore_volume_keys =>

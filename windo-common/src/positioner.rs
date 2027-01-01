@@ -3,7 +3,7 @@
 //!
 //! This is only needed by backends (such as Win32 and AppKit) that have no native equivalent of
 //! Wayland's `xdg_positioner` and therefore need to compute the popup placement themselves; it's
-//! not part of winit's public API.
+//! not part of windo's public API.
 
 use dpi::{LogicalPosition, LogicalSize};
 use windo_core::window::{

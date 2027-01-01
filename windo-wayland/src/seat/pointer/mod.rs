@@ -230,19 +230,19 @@ impl PointerHandler for WinitState {
                     // Mice events have both pixel and discrete delta's at the same time. So prefer
                     // the discrete values if they are present.
                     let delta = if has_value120_scroll {
-                        // NOTE: Wayland sign convention is the inverse of winit.
+                        // NOTE: Wayland sign convention is the inverse of windo.
                         MouseScrollDelta::LineDelta(
                             (-horizontal.value120) as f32 / 120.,
                             (-vertical.value120) as f32 / 120.,
                         )
                     } else if has_discrete_scroll {
-                        // NOTE: Wayland sign convention is the inverse of winit.
+                        // NOTE: Wayland sign convention is the inverse of windo.
                         MouseScrollDelta::LineDelta(
                             (-horizontal.discrete) as f32,
                             (-vertical.discrete) as f32,
                         )
                     } else {
-                        // NOTE: Wayland sign convention is the inverse of winit.
+                        // NOTE: Wayland sign convention is the inverse of windo.
                         MouseScrollDelta::PixelDelta(
                             LogicalPosition::new(-horizontal.absolute, -vertical.absolute)
                                 .to_physical(scale_factor),
@@ -277,7 +277,7 @@ impl PointerHandler for WinitState {
 
 #[derive(Debug)]
 pub struct WinitPointerData {
-    /// The inner winit data associated with the pointer.
+    /// The inner windo data associated with the pointer.
     inner: Mutex<WinitPointerDataInner>,
 
     /// Viewport for fractional cursor.
@@ -407,7 +407,7 @@ impl Default for WinitPointerDataInner {
     }
 }
 
-/// Convert the Wayland button into winit.
+/// Convert the Wayland button into windo.
 fn wayland_button_to_winit(button: u32) -> ButtonSource {
     // These values are coming from <linux/input-event-codes.h>.
     const BTN_MOUSE: u32 = 0x110;

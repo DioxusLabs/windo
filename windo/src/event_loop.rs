@@ -123,7 +123,7 @@ impl EventLoop {
 
     /// Create an [`EventLoop`] from an external [`EventLoopProvider`] backend.
     ///
-    /// On targets without a built-in backend, disable Winit's default features and supply a
+    /// On targets without a built-in backend, disable Windo's default features and supply a
     /// backend through this constructor.
     ///
     /// ```no_run

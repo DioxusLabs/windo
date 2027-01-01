@@ -138,7 +138,7 @@ impl EventLoop {
             })
             .map_err(|err| os_error!(err))?;
 
-        // An event's loop awakener to wake up for window events from winit's windows.
+        // An event's loop awakener to wake up for window events from windo's windows.
         let (event_loop_awakener, event_loop_awakener_source) =
             calloop::ping::make_ping().map_err(|err| os_error!(err))?;
 
@@ -212,7 +212,7 @@ impl EventLoop {
                 // libwayland-client/wayland-rs will inform us anyway, but crashing downstream is
                 // not really an option. Instead we inform that the event loop got
                 // destroyed. We may communicate an error that something was
-                // terminated, but winit doesn't provide us with an API to do that
+                // terminated, but windo doesn't provide us with an API to do that
                 // via some event. Still, we set the exit code to the error's OS
                 // error code, or to 1 if not possible.
                 let exit_code = error.raw_os_error().unwrap_or(1);
@@ -329,7 +329,7 @@ impl EventLoop {
                 }
             }
 
-            // NOTE: Rescale changed the physical size which winit operates in, thus we should
+            // NOTE: Rescale changed the physical size which windo operates in, thus we should
             // resize.
             if compositor_update.resized || compositor_update.scale_changed {
                 let physical_size = self.with_state(|state| {
@@ -625,7 +625,7 @@ impl EventLoopExtPumpEvents for EventLoop {
             PumpStatus::Exit(code)
         } else {
             // NOTE: spawn a wake-up thread, thus if we have code reading the wayland connection
-            // in parallel to winit, we ensure that the loop itself is marked as having events.
+            // in parallel to windo, we ensure that the loop itself is marked as having events.
             if timeout.is_some() && self.pump_event_notifier.is_none() {
                 self.pump_event_notifier = Some(PumpEventNotifier::spawn(
                     self.active_event_loop.handle.connection.clone(),
@@ -634,7 +634,7 @@ impl EventLoopExtPumpEvents for EventLoop {
             }
 
             if let Some(pump_event_notifier) = self.pump_event_notifier.as_ref() {
-                // Notify that we don't have to wait, since we're out of winit.
+                // Notify that we don't have to wait, since we're out of windo.
                 *pump_event_notifier.control.0.lock().unwrap() = PumpEventNotifierAction::Monitor;
                 pump_event_notifier.control.1.notify_one();
             }
@@ -704,7 +704,7 @@ pub struct ActiveEventLoop {
     pub(crate) exit: Cell<Option<i32>>,
 
     // TODO remove that RefCell once we can pass `&mut` in `Window::new`.
-    /// Winit state.
+    /// Windo state.
     pub state: RefCell<WinitState>,
 
     /// Dispatcher of Wayland events.
@@ -908,7 +908,7 @@ impl rwh_06::HasDisplayHandle for OwnedDisplayHandle {
 
 #[derive(Debug)]
 struct PumpEventNotifier {
-    /// Whether we're in winit or not.
+    /// Whether we're in windo or not.
     control: Arc<(Mutex<PumpEventNotifierAction>, Condvar)>,
     /// Waker handle for the working thread.
     worker_waker: Option<OwnedFd>,

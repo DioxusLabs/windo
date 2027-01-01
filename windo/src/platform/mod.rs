@@ -1,7 +1,7 @@
 //! # Platform implementations
 //!
 //! This module re-exports the platform-specific implementation crates that are used by default in
-//! Winit.
+//! Windo.
 //!
 //! Only the crates / modules corresponding to the platform you're compiling to will be available.
 //!

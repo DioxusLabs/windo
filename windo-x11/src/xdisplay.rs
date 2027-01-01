@@ -37,7 +37,7 @@ pub struct XConnection {
     /// The `Option` ensures that we can drop it before we close the `Display`.
     xcb: Option<XCBConnection>,
 
-    /// The atoms used by `winit`.
+    /// The atoms used by `windo`.
     ///
     /// This is a large structure, so I've elected to Box it to make accessing the fields of
     /// this struct easier. Feel free to unbox it if you like kicking puppies.

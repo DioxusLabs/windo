@@ -56,7 +56,7 @@
 //!
 //! On some platforms, the data is sometimes available synchronously, but all platforms have at
 //! least some method of sending the data asynchronously and some types of data that may _only_ be
-//! sent using the asynchronous interface. Because of this, the API in winit must be asynchronous.
+//! sent using the asynchronous interface. Because of this, the API in windo must be asynchronous.
 //!
 //! The flow for a user application that implements drag-and-drop would look something like this:
 //!

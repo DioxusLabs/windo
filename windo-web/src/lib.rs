@@ -52,9 +52,9 @@
 // documentation (such as MDN) to ensure it is well-standardised and supported across many browsers.
 // Once you have decided on the relevant Web APIs, add support to both backends.
 //
-// The backend is used by the rest of the module to implement Winit's business logic, which forms
+// The backend is used by the rest of the module to implement Windo's business logic, which forms
 // the rest of the code. 'device', 'error', 'monitor', and 'window' define Web-specific structures
-// for winit's cross-platform structures. They are all relatively simple translations.
+// for windo's cross-platform structures. They are all relatively simple translations.
 //
 // The event_loop module handles listening for and processing events. 'Proxy' implements
 // EventLoopProxy and 'WindowTarget' implements ActiveEventLoop. WindowTarget also handles

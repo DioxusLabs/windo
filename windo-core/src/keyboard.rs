@@ -11,7 +11,7 @@ pub use smol_str::SmolStr;
 /// The exact values vary from platform to platform (which is part of why this is a per-platform
 /// enum), but the values are primarily tied to the key's physical location on the keyboard.
 ///
-/// This enum is primarily used to store raw keycodes when Winit doesn't map a given native
+/// This enum is primarily used to store raw keycodes when Windo doesn't map a given native
 /// physical key identifier to a meaningful [`KeyCode`] variant. In the presence of identifiers we
 /// haven't mapped for you yet, this lets you use use [`KeyCode`] to:
 ///
@@ -74,7 +74,7 @@ impl std::fmt::Debug for NativeKeyCode {
 /// different values on different platforms, which is one of the reasons this is a per-platform
 /// enum.
 ///
-/// This enum is primarily used to store raw keysym when Winit doesn't map a given native logical
+/// This enum is primarily used to store raw keysym when Windo doesn't map a given native logical
 /// key identifier to a meaningful [`Key`] variant. This lets you use [`Key`], and let the user
 /// define keybinds which work in the presence of identifiers we haven't mapped for you yet.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -165,7 +165,7 @@ impl PartialEq<NativeKeyCode> for NativeKey {
 
 /// Represents the location of a physical key.
 ///
-/// Winit will not emit [`KeyCode::Unidentified`] when it cannot recognize the key, instead it will
+/// Windo will not emit [`KeyCode::Unidentified`] when it cannot recognize the key, instead it will
 /// emit [`PhysicalKey::Unidentified`] with additional data about the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

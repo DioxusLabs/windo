@@ -171,7 +171,7 @@ define_class!(
     }
 );
 
-/// The id of the winit window backed by the given view controller, if it is one of ours.
+/// The id of the windo window backed by the given view controller, if it is one of ours.
 fn winit_id(view_controller: &UIViewController) -> Option<WindowId> {
     let view = view_controller.viewIfLoaded()?;
     view.downcast_ref::<WinitView>().map(|view| view.id())

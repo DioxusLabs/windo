@@ -59,7 +59,7 @@ extern "C-unwind" fn send_event(app: &NSApplication, sel: Sel, event: &NSEvent) 
 /// give the user full control over their `NSApplication`, so we override the method here using
 /// method swizzling instead.
 ///
-/// This _should_ also allow two versions of Winit to exist in the same application.
+/// This _should_ also allow two versions of Windo to exist in the same application.
 ///
 /// See the following links for more info on method swizzling:
 /// - <https://nshipster.com/method-swizzling/>

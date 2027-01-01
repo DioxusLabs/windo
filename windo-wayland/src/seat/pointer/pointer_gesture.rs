@@ -172,7 +172,7 @@ impl Dispatch<ZwpPointerGesturePinchV1, PointerGestureData, WinitState> for Poin
                 let pinch_delta = pinch - pointer_gesture_data.previous_pinch;
                 pointer_gesture_data.previous_pinch = pinch;
 
-                // Wayland provides rotation in degrees cw, opposite of winit's degrees ccw.
+                // Wayland provides rotation in degrees cw, opposite of windo's degrees ccw.
                 let rotation_delta = -rotation as f32;
                 (window_id, TouchPhase::Moved, pan_delta, pinch_delta, rotation_delta, time)
             },

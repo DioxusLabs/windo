@@ -766,7 +766,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///   pre-defined settings. All "retina displays" have a scaling factor above 1.0 by default,
     ///   but the specific value varies across devices.
     /// - **X11:** Many man-hours have been spent trying to figure out how to handle DPI in X11.
-    ///   Winit currently uses a three-pronged approach:
+    ///   Windo currently uses a three-pronged approach:
     ///   + Use the value in the `WINIT_X11_SCALE_FACTOR` environment variable if present.
     ///   + If not present, use the value set in `Xft.dpi` in Xresources.
     ///   + Otherwise, calculate the scale factor based on the millimeter monitor dimensions
@@ -836,7 +836,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     /// Notify the windowing system before presenting to the window.
     ///
     /// You should call this event after your drawing operations, but before you submit
-    /// the buffer to the display or commit your drawings. Doing so will help winit to properly
+    /// the buffer to the display or commit your drawings. Doing so will help windo to properly
     /// schedule and make assumptions about its internal state. For example, it could properly
     /// throttle [`WindowEvent::RedrawRequested`].
     ///
@@ -851,7 +851,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     /// # fn scope(window: &dyn Window) {
     /// // Do the actual drawing with OpenGL.
     ///
-    /// // Notify winit that we're about to submit buffer to the windowing system.
+    /// // Notify windo that we're about to submit buffer to the windowing system.
     /// window.pre_present_notify();
     ///
     /// // Submit buffer to the windowing system.
@@ -1299,7 +1299,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
 
     /// Turn window decorations on or off.
     ///
-    /// Enable/disable window decorations provided by the server or Winit.
+    /// Enable/disable window decorations provided by the server or Windo.
     /// By default this is enabled. Note that fullscreen windows and windows on
     /// mobile and Web platforms naturally do not have decorations.
     ///
@@ -1310,7 +1310,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
 
     /// Gets the window's current decorations state.
     ///
-    /// Returns `true` when windows are decorated (server-side or by Winit).
+    /// Returns `true` when windows are decorated (server-side or by Windo).
     /// Also returns `true` when no decorations are required (mobile, Web).
     ///
     /// ## Platform-specific
@@ -1890,7 +1890,7 @@ pub enum WindowLevel {
 /// The purpose may improve UX by optimizing the IME for the specific use case,
 /// for example showing relevant characters and hiding unneeded ones,
 /// or changing the icon of the confirmation button,
-/// if winit can express the purpose to the platform and the platform reacts accordingly.
+/// if windo can express the purpose to the platform and the platform reacts accordingly.
 ///
 /// ## Platform-specific
 ///
@@ -2090,7 +2090,7 @@ pub enum ImeRequest {
     /// used instead.
     ///
     /// **Requesting to update data matching not enabled capabilities will result in update
-    /// being ignored.** The winit backend in such cases is recommended to log a warning. This
+    /// being ignored.** The windo backend in such cases is recommended to log a warning. This
     /// applies to both [`ImeRequest::Enable`] and [`ImeRequest::Update`]. For details on
     /// capabilities refer to [`ImeCapabilities`].
     ///

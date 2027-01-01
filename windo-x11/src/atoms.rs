@@ -5,7 +5,7 @@ use core::ops::Index;
 macro_rules! atom_manager {
     ($($name:ident $(:$lit:literal)?),*) => {
         x11rb::atom_manager! {
-            /// The atoms used by `winit`
+            /// The atoms used by `windo`
             pub Atoms: AtomsCookie {
                 $($name $(:$lit)?,)*
             }

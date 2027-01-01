@@ -391,7 +391,7 @@ impl WinitView {
         this
     }
 
-    /// The id of the winit window this view backs.
+    /// The id of the windo window this view backs.
     ///
     /// This is derived from the view rather than its `UIWindow`, since a dialog's view is
     /// presented inside its parent's `UIWindow`.

@@ -9,7 +9,7 @@ use objc2_foundation::{
 
 /// Observe the given notification.
 ///
-/// This is used in Winit as an alternative to declaring an application delegate, as we want to
+/// This is used in Windo as an alternative to declaring an application delegate, as we want to
 /// give the user full control over those.
 pub fn create_observer(
     center: &NSNotificationCenter,

@@ -368,7 +368,7 @@ pub(crate) fn send_occluded_event_for_all_windows(application: &UIApplication, o
     handle_nonuser_events(mtm, events);
 }
 
-/// All views backing a winit window: the root view of every `WinitUIWindow`, and the views of
+/// All views backing a windo window: the root view of every `WinitUIWindow`, and the views of
 /// the dialogs presented on top of it (the chain of presented view controllers).
 fn winit_views(application: &UIApplication) -> Vec<Retained<WinitView>> {
     let mut views = Vec::new();

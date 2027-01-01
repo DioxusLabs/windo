@@ -58,7 +58,7 @@ use crate::event_loop::EventLoopRunner;
 use crate::util;
 
 // TODO: Exposing the full native API to client applications is too error-prone so long as
-// winit is still manually implementing refcounting and using the win32 APIs. For now, we
+// windo is still manually implementing refcounting and using the win32 APIs. For now, we
 // just eagerly read all the data supported by cross-platform type hints on Windows. This
 // would be resolved by migrating to `windows-rs`.
 #[derive(Debug, Default)]

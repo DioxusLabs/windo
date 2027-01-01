@@ -1,4 +1,4 @@
-//! Simple winit application.
+//! Simple windo application.
 //!
 //! Note that a real application accepting text input **should** support
 //! the IME interface. See the `ime` example.
@@ -593,7 +593,7 @@ impl ApplicationHandlerExtMacOS for Application {
 struct WindowState {
     /// Render surface.
     surface: Surface<OwnedDisplayHandle, Arc<dyn Window>>,
-    /// The actual winit Window.
+    /// The actual windo Window.
     window: Arc<dyn Window>,
     /// The window theme we're drawing with.
     theme: Theme,

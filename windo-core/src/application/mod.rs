@@ -191,7 +191,7 @@ pub trait ApplicationHandler {
         let _ = event_loop;
     }
 
-    /// Emitted when the OS sends an event to a winit window.
+    /// Emitted when the OS sends an event to a windo window.
     fn window_event(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -286,7 +286,7 @@ pub trait ApplicationHandler {
     ///
     /// Applications that need to run on Android should assume their [`NativeWindow`] has been
     /// destroyed, which indirectly invalidates any existing render surfaces that may have been
-    /// created outside of Winit (such as an `EGLSurface`, [`VkSurfaceKHR`] or [`wgpu::Surface`]).
+    /// created outside of Windo (such as an `EGLSurface`, [`VkSurfaceKHR`] or [`wgpu::Surface`]).
     ///
     /// When receiving [`destroy_surfaces()`] Android applications should drop all render surfaces
     /// before the event callback completes, which may be re-created when the application next

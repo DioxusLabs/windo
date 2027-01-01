@@ -2,7 +2,7 @@
 //!
 //! The `xdg_positioner`-style algorithm that resolves these into a concrete position and size
 //! lives in `windo-common`, since it's only needed by backends without a native equivalent of
-//! Wayland's `xdg_positioner` (such as Win32 and AppKit) and isn't part of winit's public API.
+//! Wayland's `xdg_positioner` (such as Win32 and AppKit) and isn't part of windo's public API.
 
 /// Anchor rect within the parent surface
 /// See: <https://wayland.app/protocols/xdg-shell#xdg_positioner:request:set_anchor_rect>
@@ -41,7 +41,7 @@ pub enum WindowGravity {
 bitflags::bitflags! {
     /// Specify how the window should be positioned if the originally intended position caused the
     /// surface to be constrained. See: <https://wayland.app/protocols/xdg-shell#xdg_positioner:request:set_constraint_adjustment>
-    /// For all other platforms than wayland the behaviour is simulated on the winit side
+    /// For all other platforms than wayland the behaviour is simulated on the windo side
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
     pub struct WindowConstraintAdjustment: u32 {
         const SLIDE_X = 1 << 0;

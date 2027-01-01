@@ -9,7 +9,7 @@ use crate::application::ApplicationHandler;
 pub trait EventLoopExtPumpEvents: std::fmt::Debug {
     /// Pump the `EventLoop` to check for and dispatch pending events.
     ///
-    /// This API is designed to enable applications to integrate Winit into an
+    /// This API is designed to enable applications to integrate Windo into an
     /// external event loop, for platforms that can support this.
     ///
     /// The given `timeout` limits how long it may block waiting for new events.
@@ -30,7 +30,7 @@ pub trait EventLoopExtPumpEvents: std::fmt::Debug {
     /// ## Synchronous events
     ///
     /// Some events _must_ only be handled synchronously via the closure that
-    /// is passed to Winit so that the handler will also be synchronized with
+    /// is passed to Windo so that the handler will also be synchronized with
     /// the window system and operating system.
     ///
     /// This is because some events are driven by a window system callback
@@ -38,15 +38,15 @@ pub trait EventLoopExtPumpEvents: std::fmt::Debug {
     /// event before returning.
     ///
     /// **These events can not be buffered and handled outside of the closure
-    /// passed to Winit.**
+    /// passed to Windo.**
     ///
     /// As a general rule it is not recommended to ever buffer events to handle
-    /// them outside of the closure passed to Winit since it's difficult to
+    /// them outside of the closure passed to Windo since it's difficult to
     /// provide guarantees about which events are safe to buffer across all
     /// operating systems.
     ///
     /// Notable events that will certainly create portability problems if
-    /// buffered and handled outside of Winit include:
+    /// buffered and handled outside of Windo include:
     /// - `RedrawRequested` events, used to schedule rendering.
     ///
     ///   macOS for example uses a `drawRect` callback to drive rendering
@@ -54,7 +54,7 @@ pub trait EventLoopExtPumpEvents: std::fmt::Debug {
     ///   the `drawRect` callback returns.
     ///
     ///   For portability it's strongly recommended that applications should
-    ///   keep their rendering inside the closure provided to Winit.
+    ///   keep their rendering inside the closure provided to Windo.
     /// - Any lifecycle events, such as `Suspended` / `Resumed`.
     ///
     ///   The handling of these events needs to be synchronized with the
@@ -94,11 +94,11 @@ pub trait EventLoopExtPumpEvents: std::fmt::Debug {
     ///   application developers)
     ///
     ///   It's likely this will be less efficient than polling on other OSs and
-    ///   it also means the `NSApplication` is stopped while outside of the Winit
+    ///   it also means the `NSApplication` is stopped while outside of the Windo
     ///   event loop - and that's observable (for example to crates like `rfd`)
     ///   because the `NSApplication` is global state.
     ///
-    ///   If you render outside of Winit you are likely to see window resizing artifacts
+    ///   If you render outside of Windo you are likely to see window resizing artifacts
     ///   since MacOS expects applications to render synchronously during any `drawRect`
     ///   callback.
     fn pump_app_events(

@@ -1,6 +1,6 @@
 # Image Attribution
 
-These images are used in the documentation of `winit`.
+These images are used in the documentation of `windo`.
 
 ## `coordinate-systems*`
 

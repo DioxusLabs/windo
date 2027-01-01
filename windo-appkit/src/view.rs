@@ -166,7 +166,7 @@ define_class!(
     impl WinitView {
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
-            // `winit` uses the upper-left corner as the origin.
+            // `windo` uses the upper-left corner as the origin.
             true
         }
 

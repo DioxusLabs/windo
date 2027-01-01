@@ -67,13 +67,16 @@ $ ./scripts/start-rebase.sh upstream~10 -i
 
 `main` renames winit's crates and their directories to `windo` and `windo-*`.
 Git follows the directory renames when rebasing, but new code from upstream
-still says `winit`, so after a rebase rename any leftover crate references. To
-find them:
+still says `winit`, so after a rebase rename any leftover references to the
+crates, including in comments and docs. To find them:
 
 ```sh
 $ git grep -nE 'winit(::|_(core|common|android|appkit|orbital|uikit|wayland|web|win32|x11)\b)' -- '*.rs' ':!*/changelog/*'
 $ git grep -n winit -- '*.toml' .github
+$ git grep -nP '//.*(?<![/\w])[Ww]init\b' -- '*.rs'
+$ git grep -nP '(?<![/\w])[Ww]init\b' -- '*.md' ':!*/changelog/*'
 ```
 
-Type names (`WinitView`), environment variables (`WINIT_X11_SCALE_FACTOR`) and
-comments keep upstream's naming, to avoid needless conflicts.
+Type names (`WinitView`) and environment variables (`WINIT_X11_SCALE_FACTOR`)
+keep upstream's naming, to avoid needless conflicts. So do links to winit's
+issues and pull requests, and changelog entries for winit's own releases.

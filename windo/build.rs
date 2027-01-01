@@ -2,7 +2,7 @@ use cfg_aliases::cfg_aliases;
 
 #[allow(
     clippy::disallowed_macros,
-    reason = "Only relevant for examples and Winit, our usage of println! is fine here."
+    reason = "Only relevant for examples and Windo, our usage of println! is fine here."
 )]
 fn main() {
     // Dummy invocation to enable change-tracking in build scripts.
@@ -27,6 +27,6 @@ fn main() {
             windows_platform, x11_platform, wayland_platform, orbital_platform) },
     }
 
-    // Winit defined cfgs.
+    // Windo defined cfgs.
     println!("cargo:rustc-check-cfg=cfg(unreleased_changelogs)");
 }

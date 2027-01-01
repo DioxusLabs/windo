@@ -1,4 +1,4 @@
-//! Simple winit window example.
+//! Simple windo window example.
 
 use std::error::Error;
 

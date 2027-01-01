@@ -94,7 +94,7 @@ impl Dispatch<XdgActivationTokenV1, XdgActivationTokenData, WinitState> for XdgA
 pub enum XdgActivationTokenData {
     /// Request user attention for the given surface.
     Attention((WlSurface, Weak<AtomicBool>)),
-    /// Get a token to be passed outside of the winit.
+    /// Get a token to be passed outside of the windo.
     Obtain((WindowId, AsyncRequestSerial)),
 }
 

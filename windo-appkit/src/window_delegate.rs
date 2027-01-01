@@ -87,7 +87,7 @@ pub(crate) struct State {
 
     // During `windowDidResize`, we use this to only send Moved if the position changed.
     //
-    // This is expressed in desktop coordinates, and flipped to match Winit's coordinate system.
+    // This is expressed in desktop coordinates, and flipped to match Windo's coordinate system.
     previous_position: Cell<NSPoint>,
 
     // Used to prevent redundant events.
@@ -645,7 +645,7 @@ define_class!(
 
                 let old = appearance_to_theme(&old);
                 let new = appearance_to_theme(&new);
-                // Check that the theme changed in Winit's terms (the theme might have changed on
+                // Check that the theme changed in Windo's terms (the theme might have changed on
                 // other parameters, such as level of contrast, but the event should not be emitted
                 // in those cases).
                 if old == new {
@@ -760,7 +760,7 @@ fn new_window(
         // (`applicationWillFinishLaunching:` at the earliest), otherwise you'll run into very
         // confusing issues with the window not being properly activated.
         //
-        // Winit ensures this by not allowing access to `ActiveEventLoop` before handling events.
+        // Windo ensures this by not allowing access to `ActiveEventLoop` before handling events.
         // Panels (including popups) are non-activating so they don't steal key focus
         // from their parent (matching menu/combobox semantics).
         let window: Retained<NSWindow> = if macos_attrs.panel {
@@ -969,7 +969,7 @@ impl WindowDelegate {
                 // A modal dialog is presented as a sheet instead, once it is shown.
                 if !is_modal {
                     // SAFETY: We know that there are no parent -> child -> parent cycles since the
-                    // only place in `winit` where we allow making a window a child window is
+                    // only place in `windo` where we allow making a window a child window is
                     // right here, just after it's been created.
                     unsafe { parent.addChildWindow_ordered(&window, NSWindowOrderingMode::Above) };
                 }
@@ -1144,7 +1144,7 @@ impl WindowDelegate {
 
     fn defer_if_handling_event(&self, f: impl FnOnce(Retained<Self>) + 'static) -> bool {
         // AppKit state transitions such as zoom/fullscreen can synchronously run resize/display
-        // callbacks. Starting them from inside a winit event callback prevents those callbacks
+        // callbacks. Starting them from inside a windo event callback prevents those callbacks
         // from being delivered immediately, so defer the transition to the next run-loop turn.
         if !self.ivars().app_state.is_handling_event() {
             return false;
@@ -1332,10 +1332,10 @@ impl WindowDelegate {
 
     pub fn surface_position(&self) -> PhysicalPosition<i32> {
         // The calculation here is a bit awkward because we've gotta reconcile the
-        // different origins (Winit prefers top-left vs. NSWindow's bottom-left),
+        // different origins (Windo prefers top-left vs. NSWindow's bottom-left),
         // and I couldn't find a built-in way to do so.
 
-        // The position of the window and the view, both in Winit screen coordinates.
+        // The position of the window and the view, both in Windo screen coordinates.
         let window_position = flip_window_screen_coordinates(self.window().frame());
         let view_position = flip_window_screen_coordinates(
             self.window().contentRectForFrameRect(self.window().frame()),
@@ -1393,7 +1393,7 @@ impl WindowDelegate {
         LogicalPosition::new(position.x - parent_origin.x, position.y - parent_origin.y)
     }
 
-    /// The parent window's content area origin, in global (Winit, top-left/y-down) screen
+    /// The parent window's content area origin, in global (Windo, top-left/y-down) screen
     /// coordinates. `None` if this window isn't anchored, or it has no parent.
     pub fn parent_content_origin(&self) -> Option<LogicalPosition<f64>> {
         if !self.ivars().anchored {
@@ -1645,7 +1645,7 @@ impl WindowDelegate {
 
         // We edit the button directly instead of using `NSResizableWindowMask`,
         // since that mask also affect the resizability of the window (which is
-        // controllable by other means in `winit`).
+        // controllable by other means in `windo`).
         if let Some(button) = self.window().standardWindowButton(NSWindowButton::ZoomButton) {
             button.setEnabled(buttons.contains(WindowButtons::MAXIMIZE));
         }
