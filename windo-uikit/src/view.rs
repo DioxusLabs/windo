@@ -43,7 +43,7 @@ pub struct WinitViewState {
 
 define_class!(
     #[unsafe(super(UIView, UIResponder, NSObject))]
-    #[name = "WinitUIView"]
+    #[name = "WindoUIView"]
     #[ivars = WinitViewState]
     #[derive(Debug)]
     pub(crate) struct WinitView;

@@ -43,7 +43,7 @@ impl Application {
 
 impl ApplicationHandler for Application {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let window_attributes = WindowAttributes::default().with_title("Winit clipboard example");
+        let window_attributes = WindowAttributes::default().with_title("Windo clipboard example");
         let window = event_loop.create_window(window_attributes).unwrap();
         let context = Context::new(event_loop.owned_display_handle()).unwrap();
         let surface = Surface::new(&context, window).unwrap();
@@ -70,7 +70,7 @@ impl ApplicationHandler for Application {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 match event.logical_key {
                     Key::Character(ref c) if c == "c" => {
-                        let send_data = DataTransferSendBuilder::new("Winit example".to_string())
+                        let send_data = DataTransferSendBuilder::new("Windo example".to_string())
                             .with_type(TypeHint::Plaintext, |text: &String, _| Some(text.clone()))
                             .with_type(TypeHint::Html, |text, _| {
                                 Some(format!("<strong>{text}</strong>"))
@@ -107,7 +107,7 @@ impl ApplicationHandler for Application {
                         };
 
                         let send_data = DataTransferSendBuilder::new(
-                            "Winit primary selection example".to_string(),
+                            "Windo primary selection example".to_string(),
                         )
                         .with_type(TypeHint::Plaintext, |text: &String, _| Some(text.clone()))
                         .with_type(TypeHint::Html, |text, _| {

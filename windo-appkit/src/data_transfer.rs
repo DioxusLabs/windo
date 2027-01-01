@@ -581,7 +581,7 @@ impl PasteboardWriterState {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = AnyThread]
-    #[name = "WinitPasteboardWriter"]
+    #[name = "WindoPasteboardWriter"]
     #[ivars = PasteboardWriterState]
     pub(crate) struct PasteboardWriter;
 

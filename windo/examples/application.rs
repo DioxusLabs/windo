@@ -125,7 +125,7 @@ impl Application {
 
         #[allow(unused_mut)]
         let mut window_attributes = WindowAttributes::default()
-            .with_title("Winit window")
+            .with_title("Windo window")
             .with_transparent(true)
             .with_window_icon(Some(self.icon.clone()));
 

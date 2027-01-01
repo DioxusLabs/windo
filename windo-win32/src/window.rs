@@ -448,7 +448,7 @@ impl Window {
 }
 
 /// Window property on an owner window counting the modal dialogs currently disabling it.
-const MODAL_COUNT_PROP: PCWSTR = w!("Winit::ModalDialogCount");
+const MODAL_COUNT_PROP: PCWSTR = w!("Windo::ModalDialogCount");
 
 /// Disables `owner` on behalf of a new modal dialog.
 unsafe fn acquire_modal_owner(owner: HWND) {

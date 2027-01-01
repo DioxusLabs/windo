@@ -1125,7 +1125,7 @@ impl fmt::Display for X11Error {
                 write!(f, "Failed to parse xsettings: {err:?}")
             },
             X11Error::NoArgb32Format => {
-                f.write_str("winit only supports X11 displays with ARGB32 picture formats")
+                f.write_str("windo only supports X11 displays with ARGB32 picture formats")
             },
         }
     }

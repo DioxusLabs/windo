@@ -318,7 +318,7 @@ impl WindowAttributes {
 
     /// Sets the initial title of the window in the title bar.
     ///
-    /// The default is `"winit window"`.
+    /// The default is `"windo window"`.
     ///
     /// See [`Window::set_title`] for details.
     #[inline]
@@ -645,7 +645,7 @@ impl Default for WindowAttributes {
     fn default() -> WindowAttributes {
         WindowAttributes {
             enabled_buttons: WindowButtons::all(),
-            title: String::from("winit window"),
+            title: String::from("windo window"),
             decorations: true,
             resizable: true,
             visible: true,

@@ -158,7 +158,7 @@ pub struct ViewState {
 define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[ivars = ViewState]
-    #[name = "WinitView"]
+    #[name = "WindoView"]
     #[derive(Debug)]
     pub(super) struct WinitView;
 

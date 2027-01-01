@@ -15,7 +15,7 @@ impl SafeAreaHandle {
         let write = document.style();
         write
             .set_property(
-                "--__winit_safe_area",
+                "--__windo_safe_area",
                 "env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) \
                  env(safe-area-inset-left)",
             )
@@ -31,7 +31,7 @@ impl SafeAreaHandle {
     }
 
     pub fn get(&self) -> (LogicalPosition<f64>, LogicalSize<f64>) {
-        let value = self.style.get("--__winit_safe_area");
+        let value = self.style.get("--__windo_safe_area");
 
         let mut values = value
             .split(' ')
@@ -51,6 +51,6 @@ impl SafeAreaHandle {
 
 impl Drop for SafeAreaHandle {
     fn drop(&mut self) {
-        self.style.remove("--__winit_safe_area");
+        self.style.remove("--__windo_safe_area");
     }
 }

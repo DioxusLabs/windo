@@ -830,7 +830,7 @@ impl<T> PendingEventQueue<T> {
                 PendingMessage::Incomplete => {
                     panic!(
                         "Found an incomplete pending message when collecting messages. This \
-                         indicates a bug in winit."
+                         indicates a bug in windo."
                     )
                 },
             })

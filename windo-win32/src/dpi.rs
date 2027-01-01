@@ -98,7 +98,7 @@ pub unsafe fn hwnd_dpi(hwnd: HWND) -> u32 {
         if unsafe { IsProcessDPIAware() } != false.into() {
             let hdc = unsafe { GetDC(hwnd) };
             if hdc.is_null() {
-                panic!("[winit] `GetDC` returned null!");
+                panic!("[windo] `GetDC` returned null!");
             }
             // If the process is DPI aware, then scaling must be handled by the application using
             // this DPI value.

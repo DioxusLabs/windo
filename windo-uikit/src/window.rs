@@ -38,7 +38,7 @@ use crate::{ScreenEdge, StatusBarStyle, ValidOrientations, WindowAttributesIos};
 
 define_class!(
     #[unsafe(super(UIWindow, UIResponder, NSObject))]
-    #[name = "WinitUIWindow"]
+    #[name = "WindoUIWindow"]
     #[derive(Debug, PartialEq, Eq, Hash)]
     pub(crate) struct WinitUIWindow;
 

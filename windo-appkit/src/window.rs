@@ -366,7 +366,7 @@ impl CoreWindow for Window {
 
 define_class!(
     #[unsafe(super(NSWindow, NSResponder, NSObject))]
-    #[name = "WinitWindow"]
+    #[name = "WindoWindow"]
     #[derive(Debug)]
     pub struct WinitWindow;
 
@@ -388,7 +388,7 @@ define_class!(
 
 define_class!(
     #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
-    #[name = "WinitPanel"]
+    #[name = "WindoPanel"]
     #[derive(Debug)]
     pub struct WinitPanel;
 

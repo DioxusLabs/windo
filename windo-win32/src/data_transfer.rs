@@ -1906,7 +1906,7 @@ mod tests {
 
     #[test]
     fn html_clipboard_format_brackets_user_html() {
-        let html = "<span><strong>Winit</strong> example</span>";
+        let html = "<span><strong>Windo</strong> example</span>";
         let buf = build_html_clipboard_format(html);
 
         assert!(buf.starts_with(b"Version:0.9\r\n"));

@@ -97,9 +97,9 @@ impl ApplicationHandler for Application {
                 let result = event_loop.start_drag(
                     window_id,
                     DataTransferSendBuilder::new(self.drag_image_data.clone())
-                        .with_type(TypeHint::Plaintext, |_, _| Some("Winit example".to_string()))
+                        .with_type(TypeHint::Plaintext, |_, _| Some("Windo example".to_string()))
                         .with_type(TypeHint::Html, |_, _| {
-                            Some("<span><strong>Winit</strong> example</span>".to_string())
+                            Some("<span><strong>Windo</strong> example</span>".to_string())
                         })
                         // You can advertise a `TypeHint` that can match many types, and switch
                         // inside the callback. For example, this will match any image type.

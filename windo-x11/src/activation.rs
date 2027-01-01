@@ -24,7 +24,7 @@ impl XConnection {
 
         let activation_token = format!(
             "{}{}_TIME{}",
-            uname.nodename().to_str().unwrap_or("winit"),
+            uname.nodename().to_str().unwrap_or("windo"),
             pid.as_raw_nonzero(),
             time
         );

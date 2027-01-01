@@ -28,10 +28,10 @@ impl ApplicationHandler for App {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         #[cfg(not(web_platform))]
         let window_attributes =
-            WindowAttributes::default().with_title("Winit custom backend example");
+            WindowAttributes::default().with_title("Windo custom backend example");
         #[cfg(web_platform)]
         let window_attributes = WindowAttributes::default()
-            .with_title("Winit custom backend example")
+            .with_title("Windo custom backend example")
             .with_platform_attributes(Box::new(WindowAttributesWeb::default().with_append(true)));
         let window = event_loop.create_window(window_attributes).expect("failed creating window");
 

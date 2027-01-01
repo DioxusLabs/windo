@@ -36,7 +36,7 @@ pub struct ViewControllerState {
 
 define_class!(
     #[unsafe(super(UIViewController, UIResponder, NSObject))]
-    #[name = "WinitUIViewController"]
+    #[name = "WindoUIViewController"]
     #[ivars = ViewControllerState]
     pub(crate) struct WinitViewController;
 

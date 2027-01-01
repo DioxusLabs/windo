@@ -29,7 +29,7 @@ use crate::window::WinitUIWindow;
 
 macro_rules! bug {
     ($($msg:tt)*) => {
-        panic!("winit iOS bug, file an issue: {}", format!($($msg)*))
+        panic!("windo iOS bug, file an issue: {}", format!($($msg)*))
     };
 }
 
