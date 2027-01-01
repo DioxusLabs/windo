@@ -38,7 +38,9 @@ use windo::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesWaylan
 use windo::platform::web::{ActiveEventLoopExtWeb, WindowAttributesWeb};
 #[cfg(x11_platform)]
 use windo::platform::x11::{ActiveEventLoopExtX11, WindowAttributesX11};
-use windo::window::{CursorGrabMode, ResizeDirection, Theme, Window, WindowAttributes, WindowId};
+use windo::window::{
+    CursorGrabMode, ResizeDirection, SafeAreaRegions, Theme, Window, WindowAttributes, WindowId,
+};
 use windo_core::application::macos::ApplicationHandlerExtMacOS;
 
 #[path = "util/tracing.rs"]
@@ -933,7 +935,7 @@ impl WindowState {
         } else {
             // Draw a different color inside the safe area
             let surface_size = self.window.surface_size();
-            let insets = self.window.safe_area();
+            let insets = self.window.safe_area(SafeAreaRegions::ALL);
             for y in 0..surface_size.height {
                 for x in 0..surface_size.width {
                     let index = y as usize * surface_size.width as usize + x as usize;

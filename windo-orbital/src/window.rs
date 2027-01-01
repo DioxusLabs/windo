@@ -7,7 +7,7 @@ use redox_event::EventFlags;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, NotSupportedError, RequestError};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
-use windo_core::window::{self, Window as CoreWindow, WindowId};
+use windo_core::window::{self, SafeAreaRegions, Window as CoreWindow, WindowId};
 
 use crate::event_loop::{ActiveEventLoop, EventLoopProxy, EventSource};
 use crate::{RedoxSocket, WindowProperties};
@@ -254,7 +254,7 @@ impl CoreWindow for Window {
         self.surface_size()
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
+    fn safe_area(&self, _regions: SafeAreaRegions) -> PhysicalInsets<u32> {
         PhysicalInsets::new(0, 0, 0, 0)
     }
 
