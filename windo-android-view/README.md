@@ -8,9 +8,8 @@ thread: there is no second event loop thread, and `EventLoop::run_app` registers
 and returns. Enable `windo`'s `android-view` feature to use it; see the crate documentation for
 usage.
 
-- `src`: the Rust crate. It is built on the `android-view` crate from
-  [rustview](https://github.com/nicoburns/rustview).
-- `demo`: a demo application.
+It is built on the `android-view` crate from [rustview](https://github.com/nicoburns/rustview).
+[`windo-android-view-demo`](../windo-android-view-demo) is a demo application.
 
 There is no Java code here: applications use rustview's `RustView` class, which this crate
 implements. Its Java library is available through JitPack, and must be the same revision as the
@@ -18,16 +17,20 @@ implements. Its Java library is available through JitPack, and must be the same 
 
 ## Building the demo
 
-With an Android SDK and NDK, `cargo-ndk` and the Rust target for your device installed, from the
-repository root:
+This needs Python 3, an Android SDK with NDK 27.3.13750724, and the `aarch64-linux-android` and
+`x86_64-linux-android` Rust targets. From the repository root:
 
 ```sh
-cargo ndk -t x86_64 -o windo-android-view/demo/java/src/main/jniLibs build -p windo-android-view-demo
-cd windo-android-view/demo
+cd windo-android-view-demo
 ./gradlew installDebug
 ```
 
-Or, with a `dx` that supports `android-view`
+Gradle builds the Rust library too, with
+[rust-android-gradle](https://github.com/mozilla/rust-android-gradle). To build for a single
+architecture, add `rust.targets=arm64` or `rust.targets=x86_64` to
+`windo-android-view-demo/local.properties`.
+
+Or, from the repository root with a `dx` that supports `android-view`
 ([dioxus#6295](https://github.com/DioxusLabs/dioxus/pull/6295)), which generates its own Gradle
 project:
 
