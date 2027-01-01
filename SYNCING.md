@@ -10,7 +10,7 @@ This file documents the process of syncing this repository with upstream
 
 ## Syncing `upstream` with winit
 
-The `Sync upstream with winit` workflow does this daily. To do it by hand:
+The `Sync upstream with winit` workflow does this hourly. To do it by hand:
 
 ```sh
 $ ./scripts/sync.sh
