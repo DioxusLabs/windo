@@ -103,13 +103,16 @@ pub enum WindowEvent {
     ///
     /// - **Android:** With `NativeActivity`, this is only emitted when the system moves or resizes
     ///   the activity's content view. Changes that don't affect its layout, such as the keyboard
-    ///   opening in an edge-to-edge window, may not be reported. [`Window::safe_area`] still
-    ///   returns the current insets.
+    ///   opening in an edge-to-edge window, may not be reported. With `GameActivity`, the keyboard
+    ///   covering the surface without resizing it is only reported if the window doesn't fit system
+    ///   windows, see [`WindowCompat.setDecorFitsSystemWindows`]. In both cases,
+    ///   [`Window::safe_area`] still returns the current insets.
     /// - **iOS:** When the keyboard animates, this is emitted once with the keyboard's final
     ///   position, not for each frame of the animation.
     /// - **macOS / Orbital / Wayland / Web / Windows / X11:** Unsupported.
     ///
     /// [`Window::safe_area`]: crate::window::Window::safe_area
+    /// [`WindowCompat.setDecorFitsSystemWindows`]: https://developer.android.com/reference/androidx/core/view/WindowCompat#setDecorFitsSystemWindows(android.view.Window,boolean)
     SafeAreaChanged(SafeAreaRegions),
 
     /// The position of the window has changed.

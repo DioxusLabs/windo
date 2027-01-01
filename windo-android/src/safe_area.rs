@@ -1,9 +1,13 @@
 use android_activity::AndroidApp;
 use dpi::{PhysicalInsets, PhysicalSize};
 use jni::errors::Result as JniResult;
+#[cfg(feature = "game-activity")]
+use jni::objects::JIntArray;
 use jni::objects::Reference;
 use jni::sys::jobject;
 use jni::{Env, JavaVM, bind_java_type};
+#[cfg(feature = "game-activity")]
+use tracing::debug;
 use tracing::warn;
 use windo_core::window::SafeAreaRegions;
 
@@ -299,6 +303,57 @@ macro_rules! non_null {
     }};
 }
 
+/// The distance from each edge of the window to the `SurfaceView` of a `GameActivity`.
+#[cfg(feature = "game-activity")]
+fn query_surface_margins(
+    env: &mut Env<'_>,
+    activity: &Activity<'_>,
+    window_size: PhysicalSize<u32>,
+) -> JniResult<Option<PhysicalInsets<u32>>> {
+    bind_java_type! {
+        SurfaceView => "com.google.androidgamesdk.GameActivity$InputEnabledSurfaceView",
+        methods {
+            fn get_width() -> i32,
+            fn get_height() -> i32,
+            fn get_location_in_window(location: jint[]),
+        }
+    }
+
+    bind_java_type! {
+        GameActivity => "com.google.androidgamesdk.GameActivity",
+        type_map {
+            SurfaceView => "com.google.androidgamesdk.GameActivity$InputEnabledSurfaceView",
+        },
+        fields {
+            surface_view {
+                sig = SurfaceView,
+                name = "mSurfaceView",
+            },
+        }
+    }
+
+    let activity = env.as_cast::<GameActivity>(activity)?;
+    let view = non_null!(activity.surface_view(env)?);
+    let width = view.get_width(env)?;
+    let height = view.get_height(env)?;
+    if width <= 0 || height <= 0 {
+        return Ok(None);
+    }
+
+    let location = JIntArray::new(env, 2)?;
+    view.get_location_in_window(env, &location)?;
+    let mut position = [0; 2];
+    location.get_region(env, 0, &mut position)?;
+    let [left, top] = position;
+
+    Ok(Some(insets_from_i32(
+        top,
+        left,
+        window_size.height as i32 - (top + height),
+        window_size.width as i32 - (left + width),
+    )))
+}
+
 fn query_window_insets(app: &AndroidApp) -> JniResult<Option<SafeAreaInsets>> {
     let vm_ptr = non_null!(app.vm_as_ptr());
     let activity_ptr: jobject = non_null!(app.activity_as_ptr()).cast();
@@ -325,13 +380,22 @@ fn query_window_insets(app: &AndroidApp) -> JniResult<Option<SafeAreaInsets>> {
         };
 
         // `GameActivity` renders to a `SurfaceView`, which the system may lay out inside the system
-        // bars and above the keyboard. Its content rect is the position of that view in the window.
+        // bars and above the keyboard.
         // `NativeActivity` renders to the whole window.
         #[cfg(feature = "game-activity")]
         let insets = {
             let width = decor_view.get_width(env)?.max(0) as u32;
             let height = decor_view.get_height(env)?.max(0) as u32;
-            let margins = insets_from_content_rect(app, PhysicalSize::new(width, height));
+            let window_size = PhysicalSize::new(width, height);
+            // The content rect is updated after the surface is resized, so it can be out of date.
+            let margins = match query_surface_margins(env, &activity, window_size) {
+                Ok(Some(margins)) => margins,
+                Ok(None) => insets_from_content_rect(app, window_size),
+                Err(err) => {
+                    debug!("Failed to query the position of the GameActivity surface: {err:?}");
+                    insets_from_content_rect(app, window_size)
+                },
+            };
             insets.relative_to_surface(margins)
         };
 
