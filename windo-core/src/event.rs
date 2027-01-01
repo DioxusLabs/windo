@@ -273,7 +273,12 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / Web / Orbital:** Unsupported.
+    /// - **Android:** Only supported with `GameActivity`. Moving the cursor through the IME and its
+    ///   Enter key are reported as [`WindowEvent::KeyboardInput`]. Without [`ImeSurroundingText`],
+    ///   so is deleting text.
+    /// - **iOS / Web / Orbital:** Unsupported.
+    ///
+    /// [`ImeSurroundingText`]: crate::window::ImeSurroundingText
     Ime(Ime),
 
     /// The pointer has moved on the window.

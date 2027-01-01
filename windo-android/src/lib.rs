@@ -73,6 +73,7 @@
 #![warn(clippy::exhaustive_enums)]
 
 mod event_loop;
+mod ime;
 mod keycodes;
 mod safe_area;
 mod theme;
