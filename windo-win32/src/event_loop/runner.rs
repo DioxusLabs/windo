@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use std::{fmt, mem, panic};
 
 use dpi::PhysicalSize;
+use windo_common::text_input::TextInputRegistry;
 use windo_common::timestamp_handler::TimeStampExtender;
 use windo_core::application::ApplicationHandler;
 use windo_core::data_transfer::DataTransferId;
@@ -65,6 +66,9 @@ pub(crate) struct EventLoopRunner {
 
     /// The in-progress drag-and-drop and clipboard transfers.
     data_transfer: DataTransferState,
+
+    /// Serves [`ApplicationHandler::text_input`].
+    pub(crate) text_input: TextInputRegistry,
 
     /// All currently-open windows, for events that are not tied to a single window.
     windows: RefCell<Vec<WindowId>>,
@@ -143,6 +147,7 @@ impl EventLoopRunner {
             event_handler: Rc::new(Cell::new(None)),
             event_buffer: RefCell::new(VecDeque::new()),
             data_transfer: DataTransferState::default(),
+            text_input: TextInputRegistry::default(),
             windows: RefCell::new(Vec::new()),
             source_drag: Cell::new(None),
             pending_drag: RefCell::new(None),
@@ -308,6 +313,7 @@ impl EventLoopRunner {
             // Keep extending across runs, so event times stay comparable for windows that
             // outlive a run.
             timestamp_extender: _,
+            text_input: _,
         } = self;
         interrupt_msg_dispatch.set(false);
         runner_state.set(RunnerState::Uninitialized);

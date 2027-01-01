@@ -11,6 +11,7 @@ use android_activity::{
 };
 use dpi::{PhysicalInsets, PhysicalPosition, PhysicalSize, Position, Size};
 use tracing::{debug, trace, warn};
+use windo_common::text_input::{TextInputHandler, TextInputRegistry, WindowTextInput};
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::{Cursor, CustomCursor, CustomCursorSource};
 use windo_core::error::{
@@ -29,6 +30,7 @@ use windo_core::event_loop::{
     OwnedDisplayHandle as CoreOwnedDisplayHandle,
 };
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     self, CursorGrabMode, ImeCapabilities, ImePurpose, ImeRequest, ImeRequestError,
     ResizeDirection, SafeAreaRegions, Theme, Window as CoreWindow, WindowAttributes, WindowButtons,
@@ -165,6 +167,7 @@ impl EventLoop {
                 redraw_requester: RedrawRequester::new(&redraw_flag, android_app.create_waker()),
                 event_loop_proxy,
                 theme_override: Default::default(),
+                text_input: Default::default(),
             },
             redraw_flag,
             loop_running: false,
@@ -718,6 +721,8 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
+        let app = &mut TextInputHandler::new(app, self.window_target.text_input.clone());
+
         if !self.loop_running {
             self.loop_running = true;
 
@@ -801,6 +806,8 @@ pub struct ActiveEventLoop {
     event_loop_proxy: Arc<EventLoopProxy>,
     /// Shared with the window, and set by `Window::set_theme`.
     theme_override: Arc<Mutex<Option<Theme>>>,
+    /// Serves [`ApplicationHandler::text_input`].
+    text_input: TextInputRegistry,
 }
 
 impl ActiveEventLoop {
@@ -890,7 +897,8 @@ pub struct PlatformSpecificWindowAttributes;
 #[derive(Debug)]
 pub struct Window {
     app: AndroidApp,
-    ime_capabilities: Mutex<Option<ImeCapabilities>>,
+    ime_capabilities: Arc<Mutex<Option<ImeCapabilities>>>,
+    text_input: Arc<WindowTextInput>,
     redraw_requester: RedrawRequester,
     theme_override: Arc<Mutex<Option<Theme>>>,
 }
@@ -911,9 +919,17 @@ impl Window {
 
         // FIXME this ignores the rest of the requested window attributes
 
+        let ime_capabilities = Arc::new(Mutex::new(None));
+        let text_input = el.text_input.register(GLOBAL_WINDOW, {
+            let app = el.app.clone();
+            let ime_capabilities = ime_capabilities.clone();
+            move |request| request_ime_update(&app, &ime_capabilities, request)
+        });
+
         Ok(Self {
             app: el.app.clone(),
-            ime_capabilities: Default::default(),
+            ime_capabilities,
+            text_input,
             redraw_requester: el.redraw_requester.clone(),
             theme_override: el.theme_override.clone(),
         })
@@ -961,6 +977,36 @@ impl rwh_06::HasWindowHandle for Window {
         let raw = self.raw_window_handle_rwh_06()?;
         unsafe { Ok(rwh_06::WindowHandle::borrow_raw(raw)) }
     }
+}
+
+fn request_ime_update(
+    app: &AndroidApp,
+    ime_capabilities: &Mutex<Option<ImeCapabilities>>,
+    request: ImeRequest,
+) -> Result<(), ImeRequestError> {
+    let mut current_caps = ime_capabilities.lock().unwrap();
+    match request {
+        ImeRequest::Enable(enable) => {
+            let (capabilities, _) = enable.into_raw();
+            if current_caps.is_some() {
+                return Err(ImeRequestError::AlreadyEnabled);
+            }
+            *current_caps = Some(capabilities);
+            app.show_soft_input(true);
+        },
+        ImeRequest::Update(_) => {
+            if current_caps.is_none() {
+                return Err(ImeRequestError::NotEnabled);
+            }
+        },
+        ImeRequest::Disable => {
+            *current_caps = None;
+            app.hide_soft_input(true);
+        },
+        _ => return Err(ImeRequestError::NotSupported),
+    }
+
+    Ok(())
 }
 
 impl CoreWindow for Window {
@@ -1089,33 +1135,23 @@ impl CoreWindow for Window {
     fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        let mut current_caps = self.ime_capabilities.lock().unwrap();
-        match request {
-            ImeRequest::Enable(enable) => {
-                let (capabilities, _) = enable.into_raw();
-                if current_caps.is_some() {
-                    return Err(ImeRequestError::AlreadyEnabled);
-                }
-                *current_caps = Some(capabilities);
-                self.app.show_soft_input(true);
-            },
-            ImeRequest::Update(_) => {
-                if current_caps.is_none() {
-                    return Err(ImeRequestError::NotEnabled);
-                }
-            },
-            ImeRequest::Disable => {
-                *current_caps = None;
-                self.app.hide_soft_input(true);
-            },
-            _ => return Err(ImeRequestError::NotSupported),
-        }
-
-        Ok(())
+        self.text_input.request_ime_update(request)
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         *self.ime_capabilities.lock().unwrap()
+    }
+
+    fn show_keyboard(&self) {
+        self.text_input.show_keyboard();
+    }
+
+    fn hide_keyboard(&self) {
+        self.text_input.hide_keyboard();
+    }
+
+    fn send_ime_update(&self, update: TextInputUpdate) {
+        self.text_input.send_ime_update(update);
     }
 
     fn set_ime_purpose(&self, _purpose: ImePurpose) {}

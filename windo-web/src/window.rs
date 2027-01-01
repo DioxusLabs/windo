@@ -11,6 +11,7 @@ use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, NotSupportedError, RequestError};
 use windo_core::icon::Icon;
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoremMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     CursorGrabMode, ImeRequestError, ResizeDirection, SafeAreaRegions, Theme, UserAttentionType,
     Window as RootWindow, WindowAttributes, WindowButtons, WindowId, WindowLevel, WindowType,
@@ -321,6 +322,12 @@ impl RootWindow for Window {
     fn ime_capabilities(&self) -> Option<windo_core::window::ImeCapabilities> {
         None
     }
+
+    fn show_keyboard(&self) {}
+
+    fn hide_keyboard(&self) {}
+
+    fn send_ime_update(&self, _: TextInputUpdate) {}
 
     fn request_ime_update(&self, _: windo_core::window::ImeRequest) -> Result<(), ImeRequestError> {
         Err(ImeRequestError::NotSupported)

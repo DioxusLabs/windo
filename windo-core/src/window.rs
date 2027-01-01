@@ -17,6 +17,7 @@ use crate::cursor::Cursor;
 use crate::error::RequestError;
 use crate::icon::Icon;
 use crate::monitor::{Fullscreen, MonitorHandle};
+use crate::text_input::TextInputUpdate;
 
 /// Identifier of a window. Unique for each window.
 ///
@@ -1515,6 +1516,46 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// By default IME is disabled, thus will return `None`.
     fn ime_capabilities(&self) -> Option<ImeCapabilities>;
+
+    /// Show the on-screen keyboard for the document that has focus.
+    ///
+    /// The keyboard is shown when [`ApplicationHandler::text_input`] starts returning a document
+    /// and hidden when it stops, so most applications need not call this. It is for bringing the
+    /// keyboard back after [`hide_keyboard`](Self::hide_keyboard) or after the user closed it, for
+    /// example when the user taps the field: the system does not show it again by itself. Without
+    /// a focused document, and where there is no on-screen keyboard to control, this does nothing.
+    ///
+    /// This only records the request, so it can be called at any time, from any thread and from
+    /// inside a handler callback. The system acts on it after the handler callback that is running
+    /// or, when called from elsewhere, after the next one.
+    ///
+    /// [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input
+    fn show_keyboard(&self);
+
+    /// Dismiss the on-screen keyboard while the document keeps focus and stays the target of text
+    /// input.
+    ///
+    /// Like [`show_keyboard`](Self::show_keyboard), this only records the request.
+    fn hide_keyboard(&self);
+
+    /// Tell the system that the document returned by [`ApplicationHandler::text_input`] for this
+    /// window changed.
+    ///
+    /// Every change is to be reported, whoever made it; the system drops the reports of its own
+    /// edits. A document usually does this by itself, through an
+    /// [`UpdateSink`](crate::text_input::UpdateSink) that ends here.
+    ///
+    /// Like [`show_keyboard`](Self::show_keyboard), this only records the update, so it can be
+    /// called while the document is borrowed.
+    ///
+    /// This is not [`request_ime_update`](Self::request_ime_update), which carries the state itself
+    /// (the text around the caret, the caret's rectangle, the purpose) and enables or disables the
+    /// input method. This only says what changed: the system reads the new state from the document,
+    /// and the input method is on for as long as [`ApplicationHandler::text_input`] returns one.
+    /// For that time `request_ime_update` does nothing and returns `Ok`.
+    ///
+    /// [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input
+    fn send_ime_update(&self, update: TextInputUpdate);
 
     /// Brings the window to the front and sets input focus. Has no effect if the window is
     /// already in focus, minimized, or not visible.

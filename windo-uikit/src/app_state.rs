@@ -18,6 +18,7 @@ use objc2_core_foundation::{
 use objc2_ui_kit::{UIApplication, UICoordinateSpace, UIView, UIWindow};
 use windo_common::core_foundation::EventLoopProxy;
 use windo_common::event_handler::EventHandler;
+use windo_common::text_input::{TextInputHandler, TextInputRegistry};
 use windo_core::application::ApplicationHandler;
 use windo_core::event::{StartCause, SurfaceSizeWriter, WindowEvent};
 use windo_core::event_loop::ControlFlow;
@@ -84,6 +85,7 @@ pub(crate) struct AppState {
     event_loop_proxy: Arc<EventLoopProxy>,
     queued_events: Cell<Vec<EventWrapper>>,
     queued_gpu_redraws: Cell<HashSet<WindowId>>,
+    text_input: TextInputRegistry,
 }
 
 impl fmt::Debug for AppState {
@@ -117,12 +119,18 @@ impl AppState {
                 event_loop_proxy,
                 queued_events: Cell::new(Vec::new()),
                 queued_gpu_redraws: Cell::new(HashSet::new()),
+                text_input: TextInputRegistry::default(),
             })
             .is_ok()
     }
 
     pub(crate) fn get(mtm: MainThreadMarker) -> &'static Self {
         GLOBAL.get(mtm).get().expect("tried to get application state before it was registered")
+    }
+
+    /// Serves [`ApplicationHandler::text_input`].
+    pub(crate) fn text_input(&self) -> &TextInputRegistry {
+        &self.text_input
     }
 
     fn has_launched(&self) -> bool {
@@ -259,7 +267,8 @@ pub(crate) fn launch<R>(
     app: Box<dyn ApplicationHandler>,
     run: impl FnOnce() -> R,
 ) -> R {
-    get_handler(mtm).set(app, run)
+    let app = TextInputHandler::new(app, AppState::get(mtm).text_input().clone());
+    get_handler(mtm).set(Box::new(app), run)
 }
 
 /// Starts the event loop. If `can_create_surfaces` is false, the application is told that it can

@@ -12,6 +12,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningAppli
 use objc2_foundation::NSNotification;
 use windo_common::core_foundation::{EventLoopProxy, MainRunLoop};
 use windo_common::event_handler::EventHandler;
+use windo_common::text_input::TextInputRegistry;
 use windo_core::application::ApplicationHandler;
 use windo_core::event::{StartCause, WindowEvent};
 use windo_core::event_loop::ControlFlow;
@@ -49,6 +50,7 @@ pub(super) struct AppState {
     wait_timeout: Cell<Option<Instant>>,
     pending_redraw: RefCell<Vec<WindowId>>,
     windows: RefCell<HashMap<WindowId, MainThreadBound<Weak<WindowDelegate>>>>,
+    text_input: TextInputRegistry,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -90,6 +92,7 @@ impl AppState {
             start_time: Cell::new(None),
             wait_timeout: Cell::new(None),
             windows: Default::default(),
+            text_input: Default::default(),
             pending_redraw: RefCell::new(vec![]),
         });
 
@@ -110,6 +113,11 @@ impl AppState {
         R: Send,
     {
         self.windows.borrow_mut().get(&id)?.get_on_main(move |delegate| delegate.load().map(func))
+    }
+
+    /// Serves [`ApplicationHandler::text_input`].
+    pub fn text_input(&self) -> &TextInputRegistry {
+        &self.text_input
     }
 
     pub fn register_window(&self, window: &Retained<WindowDelegate>, mtm: MainThreadMarker) {

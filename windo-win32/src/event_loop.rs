@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use std::{fmt, mem, panic, ptr};
 
 use dpi::{PhysicalPosition, PhysicalSize};
+use windo_common::text_input::TextInputHandler;
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::{CustomCursor, CustomCursorSource};
 use windo_core::data_transfer::{
@@ -418,6 +419,7 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
+        let app = &mut TextInputHandler::new(app, self.runner.text_input.clone());
         // SAFETY: The resetter is not leaked.
         let _app_resetter = unsafe { self.runner.set_app(app) };
 
@@ -454,6 +456,7 @@ impl EventLoopExtRunOnDemand for EventLoop {
     ) -> Result<(), EventLoopError> {
         self.runner.clear_exit();
 
+        let app = &mut TextInputHandler::new(app, self.runner.text_input.clone());
         // SAFETY: The resetter is not leaked.
         let _app_resetter = unsafe { self.runner.set_app(app) };
 

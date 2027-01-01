@@ -7,6 +7,7 @@ use dpi::{PhysicalInsets, PhysicalSize, Position, Size};
 use sctk::shell::WaylandSurface;
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_display::WlDisplay;
+use windo_common::text_input::WindowTextInput;
 use windo_core::cursor::Cursor;
 use windo_core::error::RequestError;
 use windo_core::event::{Ime, WindowEvent};
@@ -16,6 +17,8 @@ use windo_core::window::{
     Theme, UserAttentionType, WindowId, WindowLevel,
 };
 
+use crate::event_loop::ActiveEventLoop;
+use crate::event_loop::sink::EventSink;
 use crate::window::Handles;
 use crate::window::state::WindowState;
 
@@ -36,11 +39,40 @@ pub(crate) struct WindowCommon {
     /// The wayland display used solely for raw window handle.
     pub(crate) display: WlDisplay,
 
+    /// Serves `ApplicationHandler::text_input` for this window.
+    pub(crate) text_input: Arc<WindowTextInput>,
+
     /// Common handles like queue, window requests, monitors and so on
     pub(crate) handles: Handles,
 }
 
 impl WindowCommon {
+    /// Registers the text input of a window that is being created.
+    pub(crate) fn register_text_input(
+        event_loop: &ActiveEventLoop,
+        events_sink: &Arc<Mutex<EventSink>>,
+        window_id: WindowId,
+        state: &Arc<Mutex<WindowState>>,
+    ) -> Arc<WindowTextInput> {
+        let state = Arc::downgrade(state);
+        let events_sink = events_sink.clone();
+        let event_loop_awakener = event_loop.event_loop_awakener.clone();
+        event_loop.text_input.register(window_id, move |request| {
+            let Some(state) = state.upgrade() else {
+                return Err(ImeRequestError::NotSupported);
+            };
+            let state_changed = state.lock().unwrap().request_ime_update(request)?;
+
+            if let Some(allowed) = state_changed {
+                let event = WindowEvent::Ime(if allowed { Ime::Enabled } else { Ime::Disabled });
+                events_sink.lock().unwrap().push_window_event(event, window_id);
+                event_loop_awakener.ping();
+            }
+
+            Ok(())
+        })
+    }
+
     /// The window's `xdg_toplevel`, or [`None`] for a popup.
     pub(crate) fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
         let state = self.state.lock().unwrap();
@@ -180,14 +212,7 @@ impl WindowCommon {
 
     #[inline]
     pub(crate) fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        let state_changed = self.state.lock().unwrap().request_ime_update(request)?;
-
-        if let Some(allowed) = state_changed {
-            let event = WindowEvent::Ime(if allowed { Ime::Enabled } else { Ime::Disabled });
-            self.handles.push_window_event(event, self.window_id);
-        }
-
-        Ok(())
+        self.text_input.request_ime_update(request)
     }
 
     #[inline]

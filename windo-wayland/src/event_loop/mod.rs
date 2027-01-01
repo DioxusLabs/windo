@@ -17,6 +17,7 @@ use rustix::pipe::{self, PipeFlags};
 use sctk::reexports::calloop_wayland_source::WaylandSource;
 use sctk::reexports::client::{Connection, QueueHandle, globals};
 use tracing::warn;
+use windo_common::text_input::{TextInputHandler, TextInputRegistry};
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
 use windo_core::data_transfer::{DataTransfer, DataTransferId, DataTransferSend, TransferType};
@@ -157,6 +158,7 @@ impl EventLoop {
             event_loop_awakener,
             event_loop_proxy: EventLoopProxy::new(ping).into(),
             queue_handle,
+            text_input: Default::default(),
             control_flow: Cell::new(ControlFlow::default()),
             exit: Cell::new(None),
             state: RefCell::new(winit_state),
@@ -606,6 +608,8 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
+        let app = &mut TextInputHandler::new(app, self.active_event_loop.text_input.clone());
+
         if !self.loop_running {
             self.loop_running = true;
 
@@ -696,6 +700,9 @@ pub struct ActiveEventLoop {
 
     /// The main queue used by the event loop.
     pub queue_handle: QueueHandle<WinitState>,
+
+    /// Serves [`ApplicationHandler::text_input`].
+    pub(crate) text_input: TextInputRegistry,
 
     /// The application's latest control_flow state
     pub(crate) control_flow: Cell<ControlFlow>,

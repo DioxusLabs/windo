@@ -7,6 +7,7 @@ use redox_event::EventFlags;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, NotSupportedError, RequestError};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{self, SafeAreaRegions, Window as CoreWindow, WindowId};
 
 use crate::event_loop::{ActiveEventLoop, EventLoopProxy, EventSource};
@@ -172,6 +173,12 @@ impl CoreWindow for Window {
     fn ime_capabilities(&self) -> Option<window::ImeCapabilities> {
         None
     }
+
+    fn show_keyboard(&self) {}
+
+    fn hide_keyboard(&self) {}
+
+    fn send_ime_update(&self, _: TextInputUpdate) {}
 
     #[inline]
     fn primary_monitor(&self) -> Option<CoreMonitorHandle> {

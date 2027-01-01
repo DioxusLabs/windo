@@ -1,0 +1,490 @@
+//! Text input through [`ApplicationHandler::text_input`] for backends whose input method interface
+//! is made of events and requests.
+//!
+//! The backend registers each of its windows with a [`TextInputRegistry`], forwards the text input
+//! methods of `Window` to the [`WindowTextInput`] it gets, and runs the application wrapped in a
+//! [`TextInputHandler`]. That applies `Ime` events to the document that has focus, and makes the
+//! requests that keep the input method in line with it.
+
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use windo_core::application::ApplicationHandler;
+use windo_core::application::macos::ApplicationHandlerExtMacOS;
+use windo_core::event::{DeviceEvent, DeviceId, Ime, StartCause, WindowEvent};
+use windo_core::event_loop::ActiveEventLoop;
+use windo_core::text_input::text_input_client::UpdateQueue;
+use windo_core::text_input::{
+    KeyboardState, TextInputClient, TextInputUpdate, apply_ime_event, ime_request_data,
+};
+use windo_core::window::{
+    ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, ImeRequestError, WindowId,
+};
+
+/// Whether enabling the input method is what shows the on-screen keyboard, which makes disabling
+/// it the only way there is to dismiss the keyboard. Elsewhere there is no keyboard to control,
+/// and the input method stays enabled.
+const IME_IS_KEYBOARD: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+type RequestImeUpdate = dyn Fn(ImeRequest) -> Result<(), ImeRequestError> + Send + Sync;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// What the application reported and the input method has not been told yet.
+    updates: UpdateQueue,
+    /// The last of `show_keyboard` (`true`) and `hide_keyboard` (`false`).
+    keyboard: Option<bool>,
+    /// What the input method was last told, if it is enabled for a document.
+    sent: Option<ImeRequestData>,
+    /// The backend refused to enable the input method.
+    unsupported: bool,
+    /// The application dismissed the on-screen keyboard of the focused document.
+    keyboard_hidden: bool,
+}
+
+impl State {
+    /// Take what the application reported: whether anything changed in the document, and whether
+    /// it was reset.
+    fn take_updates(&mut self) -> (bool, bool) {
+        let (mut changed, mut reset) = (false, false);
+        while let Some(update) = self.updates.pop() {
+            changed = true;
+            reset |= matches!(update, TextInputUpdate::Reset);
+        }
+        (changed, reset)
+    }
+}
+
+/// The text input of one window.
+pub struct WindowTextInput {
+    id: WindowId,
+    state: Mutex<State>,
+    request: Box<RequestImeUpdate>,
+}
+
+impl fmt::Debug for WindowTextInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WindowTextInput")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WindowTextInput {
+    /// `Window::show_keyboard`.
+    pub fn show_keyboard(&self) {
+        lock(&self.state).keyboard = Some(true);
+    }
+
+    /// `Window::hide_keyboard`.
+    pub fn hide_keyboard(&self) {
+        lock(&self.state).keyboard = Some(false);
+    }
+
+    /// `Window::send_ime_update`.
+    pub fn send_ime_update(&self, update: TextInputUpdate) {
+        lock(&self.state).updates.push(update);
+    }
+
+    /// `Window::request_ime_update`: ignored while the input method is enabled for a document,
+    /// whose state it has then.
+    pub fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
+        if lock(&self.state).sent.is_some() {
+            return Ok(());
+        }
+        (self.request)(request)
+    }
+
+    /// Bring the input method in line with the document.
+    ///
+    /// `changed` says that the document may differ from what the input method was last told;
+    /// without it only the document appearing or going away is acted on.
+    fn sync(&self, app: &mut dyn ApplicationHandler, changed: bool, reset: bool) {
+        // The application and the backend are called with the state unlocked: both may use the
+        // window.
+        let (sent, hidden) = {
+            let state = lock(&self.state);
+            if state.unsupported {
+                return;
+            }
+            (state.sent.clone(), state.keyboard_hidden)
+        };
+        let data = match app.text_input(self.id) {
+            Some(_) if hidden && sent.is_none() => return,
+            Some(_) if hidden => None,
+            Some(_) if !changed && sent.is_some() => return,
+            Some(client) => Some(ime_request_data(client)),
+            None => {
+                // The next document to get focus shows the keyboard again.
+                lock(&self.state).keyboard_hidden = false;
+                if sent.is_none() {
+                    return;
+                }
+                None
+            },
+        };
+        let (disable, request) = plan_requests(sent.as_ref(), reset, data.as_ref());
+        if disable {
+            let _ = (self.request)(ImeRequest::Disable);
+            lock(&self.state).sent = None;
+        }
+        if let Some(request) = request {
+            let result = (self.request)(request);
+            let mut state = lock(&self.state);
+            match result {
+                Ok(()) => state.sent = data,
+                Err(_) if state.sent.is_none() => state.unsupported = true,
+                Err(_) => {},
+            }
+        }
+    }
+}
+
+/// The requests that bring an input method that was last told `sent` (`None`: it is disabled)
+/// to `data` (`None`: it should be disabled): whether to disable it, and what to send after.
+fn plan_requests(
+    sent: Option<&ImeRequestData>,
+    reset: bool,
+    data: Option<&ImeRequestData>,
+) -> (bool, Option<ImeRequest>) {
+    // Disabling is also the only way there is to make an input method drop its state.
+    let disable = sent.is_some() && (reset || data.is_none());
+    let request = match (sent.filter(|_| !disable), data) {
+        (_, None) => None,
+        (Some(sent), Some(data)) if sent == data => None,
+        (Some(_), Some(data)) => Some(ImeRequest::Update(data.clone())),
+        (None, Some(data)) => {
+            let capabilities = ImeCapabilities::new()
+                .with_hint_and_purpose()
+                .with_cursor_area()
+                .with_surrounding_text();
+            let request = ImeEnableRequest::new(capabilities, data.clone())
+                .expect("the request data matches the capabilities");
+            Some(ImeRequest::Enable(request))
+        },
+    };
+    (disable, request)
+}
+
+/// The text input of every window of an event loop.
+#[derive(Clone, Debug, Default)]
+pub struct TextInputRegistry {
+    windows: Arc<Mutex<Vec<Weak<WindowTextInput>>>>,
+}
+
+impl TextInputRegistry {
+    /// Add a window, for as long as the returned value is alive.
+    ///
+    /// `request` is the backend's own `Window::request_ime_update`.
+    pub fn register(
+        &self,
+        id: WindowId,
+        request: impl Fn(ImeRequest) -> Result<(), ImeRequestError> + Send + Sync + 'static,
+    ) -> Arc<WindowTextInput> {
+        let window =
+            Arc::new(WindowTextInput { id, state: Mutex::default(), request: Box::new(request) });
+        lock(&self.windows).push(Arc::downgrade(&window));
+        window
+    }
+
+    fn windows(&self) -> Vec<Arc<WindowTextInput>> {
+        let mut windows = lock(&self.windows);
+        windows.retain(|window| window.strong_count() > 0);
+        windows.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Tell the input method of every window what the application changed.
+    fn flush(&self, app: &mut dyn ApplicationHandler) {
+        for window in self.windows() {
+            let (changed, reset) = {
+                let mut state = lock(&window.state);
+                let keyboard = state.keyboard.take();
+                if IME_IS_KEYBOARD && let Some(shown) = keyboard {
+                    state.keyboard_hidden = !shown;
+                }
+                state.take_updates()
+            };
+            window.sync(app, changed, reset);
+        }
+    }
+
+    /// Apply an event to the document that has focus in the window. Returns `false` if there is
+    /// none.
+    fn apply(&self, app: &mut dyn ApplicationHandler, id: WindowId, ime: &Ime) -> bool {
+        let Some(client) = app.text_input(id) else {
+            return false;
+        };
+        if apply_ime_event(client, ime).is_some()
+            && let Some(window) = self.windows().into_iter().find(|window| window.id == id)
+        {
+            // The input method made these changes, so it is not told about them.
+            lock(&window.state).take_updates();
+            // The caret moved: the candidate window has to follow it.
+            window.sync(app, true, false);
+        }
+        true
+    }
+
+    fn remove(&self, id: WindowId) {
+        lock(&self.windows).retain(|window| window.upgrade().is_some_and(|window| window.id != id));
+    }
+}
+
+/// Runs an [`ApplicationHandler`] whose [`text_input`](ApplicationHandler::text_input) is served
+/// by `Ime` events and requests.
+///
+/// It keeps nothing between callbacks, so it can be recreated at any time.
+#[derive(Debug)]
+pub struct TextInputHandler<A> {
+    app: A,
+    registry: TextInputRegistry,
+}
+
+impl<A: ApplicationHandler> TextInputHandler<A> {
+    pub fn new(app: A, registry: TextInputRegistry) -> Self {
+        Self { app, registry }
+    }
+
+    fn flush(&mut self) {
+        self.registry.flush(&mut self.app);
+    }
+}
+
+#[deny(clippy::missing_trait_methods)]
+impl<A: ApplicationHandler> ApplicationHandler for TextInputHandler<A> {
+    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
+        self.app.new_events(event_loop, cause);
+        self.flush();
+    }
+
+    fn resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.app.resumed(event_loop);
+        self.flush();
+    }
+
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.app.can_create_surfaces(event_loop);
+        self.flush();
+    }
+
+    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.app.proxy_wake_up(event_loop);
+        self.flush();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::Ime(ime) if self.registry.apply(&mut self.app, window_id, &ime) => {},
+            WindowEvent::Destroyed => {
+                self.registry.remove(window_id);
+                self.app.window_event(event_loop, window_id, event);
+            },
+            event => self.app.window_event(event_loop, window_id, event),
+        }
+        self.flush();
+    }
+
+    fn device_event(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        device_id: Option<DeviceId>,
+        event: DeviceEvent,
+    ) {
+        self.app.device_event(event_loop, device_id, event);
+        self.flush();
+    }
+
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.app.about_to_wait(event_loop);
+        self.flush();
+    }
+
+    fn suspended(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.app.suspended(event_loop);
+        self.flush();
+    }
+
+    fn destroy_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.app.destroy_surfaces(event_loop);
+        self.flush();
+    }
+
+    fn memory_warning(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.app.memory_warning(event_loop);
+        self.flush();
+    }
+
+    fn text_input(&mut self, window_id: WindowId) -> Option<&mut dyn TextInputClient> {
+        self.app.text_input(window_id)
+    }
+
+    fn keyboard_visibility_changed(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window_id: WindowId,
+        keyboard: KeyboardState,
+    ) {
+        self.app.keyboard_visibility_changed(event_loop, window_id, keyboard);
+        self.flush();
+    }
+
+    fn macos_handler(&mut self) -> Option<&mut dyn ApplicationHandlerExtMacOS> {
+        self.app.macos_handler()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windo_core::text_input::text_input_client::{Selection, SimpleDocument};
+
+    use super::*;
+
+    #[test]
+    fn requests_enable_update_and_disable() {
+        let mut d = SimpleDocument::new("ab");
+        d.set_selection(Selection::caret(1));
+        let first = ime_request_data(&mut d);
+
+        // Disabled, nothing wanted.
+        assert_eq!(plan_requests(None, false, None), (false, None));
+        // Enable carries the initial state.
+        let (disable, request) = plan_requests(None, false, Some(&first));
+        assert!(!disable);
+        let Some(ImeRequest::Enable(enable)) = request else {
+            panic!("expected enable, got {request:?}");
+        };
+        assert_eq!(enable.request_data(), &first);
+        assert!(enable.capabilities().surrounding_text());
+        assert!(enable.capabilities().cursor_area());
+        assert!(enable.capabilities().hint_and_purpose());
+
+        // Unchanged: nothing is sent.
+        assert_eq!(plan_requests(Some(&first), false, Some(&first)), (false, None));
+        // Changed: an update.
+        apply_ime_event(&mut d, &Ime::Commit("日".to_owned()));
+        let second = ime_request_data(&mut d);
+        assert_ne!(first, second);
+        assert_eq!(
+            plan_requests(Some(&first), false, Some(&second)),
+            (false, Some(ImeRequest::Update(second.clone())))
+        );
+        // Reset: disable, then enable again.
+        let (disable, request) = plan_requests(Some(&first), true, Some(&second));
+        assert!(disable);
+        assert!(matches!(request, Some(ImeRequest::Enable(_))));
+        // No longer wanted.
+        assert_eq!(plan_requests(Some(&second), false, None), (true, None));
+    }
+
+    struct App(Option<SimpleDocument>);
+
+    impl ApplicationHandler for App {
+        fn can_create_surfaces(&mut self, _: &dyn ActiveEventLoop) {}
+
+        fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+
+        fn text_input(&mut self, _: WindowId) -> Option<&mut dyn TextInputClient> {
+            self.0.as_mut().map(|document| document as &mut dyn TextInputClient)
+        }
+    }
+
+    const ID: WindowId = WindowId::from_raw(1);
+
+    fn setup() -> (TextInputRegistry, Arc<WindowTextInput>, Arc<Mutex<Vec<&'static str>>>) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let registry = TextInputRegistry::default();
+        let window = registry.register(ID, {
+            let requests = requests.clone();
+            move |request| {
+                lock(&requests).push(match request {
+                    ImeRequest::Enable(_) => "enable",
+                    ImeRequest::Update(_) => "update",
+                    ImeRequest::Disable => "disable",
+                    _ => "other",
+                });
+                Ok(())
+            }
+        });
+        (registry, window, requests)
+    }
+
+    fn take(requests: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
+        std::mem::take(&mut *lock(requests))
+    }
+
+    #[test]
+    fn input_method_follows_the_document() {
+        let (registry, window, requests) = setup();
+        let mut app = App(None);
+        registry.flush(&mut app);
+        assert!(take(&requests).is_empty());
+
+        app.0 = Some(SimpleDocument::new("abc"));
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["enable"]);
+
+        // Changes are acted on when reported.
+        app.0.as_mut().unwrap().set_selection(Selection::caret(1));
+        registry.flush(&mut app);
+        assert!(take(&requests).is_empty());
+        window.send_ime_update(TextInputUpdate::LayoutChanged);
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["update"]);
+
+        window.send_ime_update(TextInputUpdate::Reset);
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["disable", "enable"]);
+
+        app.0 = None;
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["disable"]);
+    }
+
+    #[test]
+    fn ime_events_edit_the_document() {
+        let (registry, window, requests) = setup();
+        let commit = Ime::Commit("hi".to_owned());
+        assert!(!registry.apply(&mut App(None), ID, &commit));
+
+        let mut app = App(Some(SimpleDocument::new("")));
+        registry.flush(&mut app);
+        take(&requests);
+        // What a document reports of the input method's own edit doesn't come back to it as a
+        // reset.
+        window.send_ime_update(TextInputUpdate::Reset);
+        assert!(registry.apply(&mut app, ID, &commit));
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["update"]);
+        let document = app.0.as_ref().unwrap();
+        assert_eq!(document.text(0..document.len()), "hi");
+    }
+
+    #[test]
+    fn requests_of_the_application_are_ignored_for_a_document() {
+        let (registry, window, requests) = setup();
+        window.request_ime_update(ImeRequest::Disable).unwrap();
+        assert_eq!(take(&requests), ["disable"]);
+
+        registry.flush(&mut App(Some(SimpleDocument::new(""))));
+        assert_eq!(take(&requests), ["enable"]);
+        window.request_ime_update(ImeRequest::Disable).unwrap();
+        assert!(take(&requests).is_empty());
+    }
+
+    #[test]
+    fn dropped_windows_are_forgotten() {
+        let (registry, window, _) = setup();
+        drop(window);
+        assert!(registry.windows().is_empty());
+    }
+}

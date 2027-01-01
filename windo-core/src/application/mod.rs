@@ -2,6 +2,7 @@
 
 use crate::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use crate::event_loop::ActiveEventLoop;
+use crate::text_input::{KeyboardState, TextInputClient};
 use crate::window::WindowId;
 
 pub mod macos;
@@ -348,6 +349,56 @@ pub trait ApplicationHandler {
         let _ = event_loop;
     }
 
+    /// The document that has keyboard focus in the window, if any.
+    ///
+    /// Text input is on for as long as this returns a document: the input method is enabled
+    /// and, where there is one, the on-screen keyboard is shown. Return `None` when no text
+    /// field has focus.
+    ///
+    /// The system reads and edits it between handler callbacks, always on the event loop's
+    /// thread. It is told of changes to the document through [`Window::send_ime_update`]. When
+    /// focus moves to another text field, so that this returns a different document, report
+    /// [`TextInputUpdate::Reset`].
+    ///
+    /// While this returns a document, [`WindowEvent::Ime`] is not sent for the window. See
+    /// [`text_input`](crate::text_input) for an overview and for what each platform supports.
+    ///
+    /// Geometry it reports must be in the window's surface coordinates, in physical pixels.
+    ///
+    /// [`TextInputUpdate::Reset`]: crate::text_input::TextInputUpdate::Reset
+    /// [`Window::send_ime_update`]: crate::window::Window::send_ime_update
+    fn text_input(&mut self, window_id: WindowId) -> Option<&mut dyn TextInputClient> {
+        let _ = window_id;
+        None
+    }
+
+    /// The on-screen keyboard of the window appeared or went away, whether the application or
+    /// the user caused it.
+    ///
+    /// This is also called while the keyboard stays visible, when its size and with it
+    /// [`KeyboardState::occluded`] changes: on rotation, or when the keyboard grows a
+    /// suggestion bar or is undocked.
+    ///
+    /// A keyboard that is visible with no [`KeyboardState::occluded`] is shown without
+    /// covering the window in a way the application should scroll or pad for. That is how a
+    /// floating (undocked) keyboard is reported, whose position the platform does not give.
+    ///
+    /// [`KeyboardState::occluded`] is in the window's surface coordinates, in physical pixels.
+    /// An application that scrolls its document out from under the keyboard reports that as
+    /// [`TextInputUpdate::LayoutChanged`], as for any other scroll.
+    ///
+    /// Only backends that know about the keyboard call this.
+    ///
+    /// [`TextInputUpdate::LayoutChanged`]: crate::text_input::TextInputUpdate::LayoutChanged
+    fn keyboard_visibility_changed(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window_id: WindowId,
+        keyboard: KeyboardState,
+    ) {
+        let _ = (event_loop, window_id, keyboard);
+    }
+
     /// The macOS-specific handler.
     ///
     /// The return value from this should not change at runtime.
@@ -420,6 +471,21 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for &mut A {
     }
 
     #[inline]
+    fn text_input(&mut self, window_id: WindowId) -> Option<&mut dyn TextInputClient> {
+        (**self).text_input(window_id)
+    }
+
+    #[inline]
+    fn keyboard_visibility_changed(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window_id: WindowId,
+        keyboard: KeyboardState,
+    ) {
+        (**self).keyboard_visibility_changed(event_loop, window_id, keyboard);
+    }
+
+    #[inline]
     fn macos_handler(&mut self) -> Option<&mut dyn macos::ApplicationHandlerExtMacOS> {
         (**self).macos_handler()
     }
@@ -485,6 +551,21 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for Box<A> {
     #[inline]
     fn memory_warning(&mut self, event_loop: &dyn ActiveEventLoop) {
         (**self).memory_warning(event_loop);
+    }
+
+    #[inline]
+    fn text_input(&mut self, window_id: WindowId) -> Option<&mut dyn TextInputClient> {
+        (**self).text_input(window_id)
+    }
+
+    #[inline]
+    fn keyboard_visibility_changed(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window_id: WindowId,
+        keyboard: KeyboardState,
+    ) {
+        (**self).keyboard_visibility_changed(event_loop, window_id, keyboard);
     }
 
     #[inline]

@@ -17,6 +17,7 @@ use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
 use windo_core::event_loop::AsyncRequestSerial;
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
     Theme, UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
@@ -174,6 +175,12 @@ impl Window {
 
         Ok(Self {
             common: WindowCommon {
+                text_input: WindowCommon::register_text_input(
+                    event_loop_window_target,
+                    &window_events_sink,
+                    window_id,
+                    &window_state,
+                ),
                 state: window_state,
                 window_id,
                 display,
@@ -182,7 +189,6 @@ impl Window {
                     window_requests,
                     monitors,
                     event_loop_awakener,
-                    window_events_sink,
 
                     compositor,
 
@@ -556,6 +562,18 @@ impl CoreWindow for Window {
     #[inline]
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.common.ime_capabilities()
+    }
+
+    fn show_keyboard(&self) {
+        self.common.text_input.show_keyboard();
+    }
+
+    fn hide_keyboard(&self) {
+        self.common.text_input.hide_keyboard();
+    }
+
+    fn send_ime_update(&self, update: TextInputUpdate) {
+        self.common.text_input.send_ime_update(update);
     }
 
     fn focus_window(&self) {

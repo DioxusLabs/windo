@@ -259,6 +259,15 @@
 //! |32-bit ARM Android                  |`arm-linux-androideabi`             |Android        |
 //! |64-bit SPARC Linux with glibc       |`sparc64-unknown-linux-gnu`         |X11, Wayland   |
 //!
+//! # Text input
+//!
+//! An application with text fields of its own returns the one that has focus from
+//! [`ApplicationHandler::text_input()`]. The system then reads and edits it directly, and the
+//! application tells the system what changed with [`Window::send_ime_update()`]. See
+//! [`text_input`].
+//!
+//! [`ApplicationHandler::text_input()`]: application::ApplicationHandler::text_input
+//! [`Window::send_ime_update()`]: window::Window::send_ime_update
 //! [`EventLoop`]: event_loop::EventLoop
 //! [`EventLoop::new()`]: event_loop::EventLoop::new
 //! [`EventLoop::run_app()`]: event_loop::EventLoop::run_app
@@ -301,7 +310,7 @@ pub use rwh_06 as raw_window_handle;
 pub mod changelog;
 pub mod event_loop;
 pub use windo_core::{
-    application, cursor, data_transfer, error, event, icon, keyboard, monitor, window,
+    application, cursor, data_transfer, error, event, icon, keyboard, monitor, text_input, window,
 };
 #[macro_use]
 mod os_error;

@@ -82,7 +82,12 @@ objc2-ui-kit = { workspace = true, features = [
     "UIWindow",
     "UIWindowScene",
 ] }
-windo-common = { workspace = true, features = ["core-foundation", "event-handler", "foundation"] }
+windo-common = { workspace = true, features = [
+    "core-foundation",
+    "event-handler",
+    "foundation",
+    "text-input",
+] }
 
 [package.metadata.docs.rs]
 all-features = true

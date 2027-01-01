@@ -70,6 +70,16 @@ changelog entry.
 - On Android, implement `Window::set_theme` and `WindowAttributes::with_theme`.
 - On iOS, add support for the on-screen keyboard in `Window::safe_area`, through
   `SafeAreaRegions::KEYBOARD`.
+- Add the `text-input-client` crate with the `TextInputClient` trait: a text document that the
+  system's text input reads and edits. It doesn't depend on Windo.
+- Add `ApplicationHandler::text_input()`, which returns the focused text document as a
+  `TextInputClient` for the system to read and edit, instead of using `WindowEvent::Ime` and
+  `Window::request_ime_update()`. See the `text_input` module.
+- Add `Window::send_ime_update()`, to tell the system what changed in a text input document, and
+  `Window::show_keyboard()` and `Window::hide_keyboard()`, to control the on-screen keyboard while
+  the document keeps focus.
+- Add `ApplicationHandler::keyboard_visibility_changed()`, to learn when the on-screen keyboard is
+  shown and what part of the window it covers. No backend calls it yet.
 
 ### Changed
 
@@ -95,4 +105,5 @@ changelog entry.
   `UIApplicationSceneManifest`, see the `winit-uikit` documentation. `can_create_surfaces` is then
   called once the first window scene has connected, and `destroy_surfaces` once the last one has
   disconnected.
-- On X11, fix `Ime::Preedit` not being sent with input methods that update the preedit without starting it first, such as Fcitx5.
+- On X11, fix `Ime::Preedit` not being sent with input methods that update the preedit without
+  starting it first, such as Fcitx5.
