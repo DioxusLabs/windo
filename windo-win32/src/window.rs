@@ -17,8 +17,8 @@ use windo_core::error::{CreateWindowError, InvalidInput, RequestError};
 use windo_core::icon::{Icon, RgbaIcon};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle, MonitorHandleProvider};
 use windo_core::window::{
-    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
+    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
+    Theme, UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
     WindowLevel, WindowPositioner, WindowType,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, POINTS, RECT, S_OK, WPARAM};
@@ -683,7 +683,7 @@ impl CoreWindow for Window {
         None
     }
 
-    fn safe_area(&self) -> PhysicalInsets<u32> {
+    fn safe_area(&self, _regions: SafeAreaRegions) -> PhysicalInsets<u32> {
         PhysicalInsets::new(0, 0, 0, 0)
     }
 

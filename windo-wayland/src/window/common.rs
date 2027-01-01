@@ -12,8 +12,8 @@ use windo_core::error::RequestError;
 use windo_core::event::{Ime, WindowEvent};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use windo_core::window::{
-    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
-    UserAttentionType, WindowId, WindowLevel,
+    CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
+    Theme, UserAttentionType, WindowId, WindowLevel,
 };
 
 use crate::window::Handles;
@@ -85,7 +85,7 @@ impl WindowCommon {
         s.outer_size_physical()
     }
 
-    pub(crate) fn safe_area(&self) -> PhysicalInsets<u32> {
+    pub(crate) fn safe_area(&self, _regions: SafeAreaRegions) -> PhysicalInsets<u32> {
         PhysicalInsets::new(0, 0, 0, 0)
     }
 
