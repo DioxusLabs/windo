@@ -1,35 +1,35 @@
 [workspace]
-default-members = ["winit"]
-members = ["dpi", "winit*"]
+default-members = ["windo"]
+members = ["windo*"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/rust-windowing/winit"
+repository = "https://github.com/DioxusLabs/windo"
 rust-version = "1.88"
-version = "0.31.0-beta.5"
+version = "0.1.0"
 
 [workspace.dependencies]
 # Workspace dependencies.
-# `winit` has no version here to allow using it in dev deps for docs.
-winit = { path = "winit" }
-winit-android = { version = "=0.31.0-beta.5", path = "winit-android" }
-winit-appkit = { version = "=0.31.0-beta.5", path = "winit-appkit" }
-winit-common = { version = "=0.31.0-beta.5", path = "winit-common" }
-winit-core = { version = "=0.31.0-beta.5", path = "winit-core" }
-winit-orbital = { version = "=0.31.0-beta.5", path = "winit-orbital" }
-winit-uikit = { version = "=0.31.0-beta.5", path = "winit-uikit" }
-winit-wayland = { version = "=0.31.0-beta.5", path = "winit-wayland", default-features = false }
-winit-web = { version = "=0.31.0-beta.5", path = "winit-web" }
-winit-win32 = { version = "=0.31.0-beta.5", path = "winit-win32" }
-winit-x11 = { version = "=0.31.0-beta.5", path = "winit-x11" }
+# `windo` has no version here to allow using it in dev deps for docs.
+windo = { path = "windo" }
+windo-android = { version = "=0.1.0", path = "windo-android" }
+windo-appkit = { version = "=0.1.0", path = "windo-appkit" }
+windo-common = { version = "=0.1.0", path = "windo-common" }
+windo-core = { version = "=0.1.0", path = "windo-core" }
+windo-orbital = { version = "=0.1.0", path = "windo-orbital" }
+windo-uikit = { version = "=0.1.0", path = "windo-uikit" }
+windo-wayland = { version = "=0.1.0", path = "windo-wayland", default-features = false }
+windo-web = { version = "=0.1.0", path = "windo-web" }
+windo-win32 = { version = "=0.1.0", path = "windo-win32" }
+windo-x11 = { version = "=0.1.0", path = "windo-x11" }
 
 # Core dependencies.
 bitflags = "2"
 cfg_aliases = "0.2.2"
 cursor-icon = "1.1.0"
-dpi = { version = "0.1.2", path = "dpi" }
+dpi = { version = "0.1.2" }
 keyboard-types = "0.8.0"
 mint = "0.5.6"
 rwh_06 = { package = "raw-window-handle", version = "0.6", features = ["std"] }
