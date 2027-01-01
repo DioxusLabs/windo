@@ -221,7 +221,7 @@ pub trait ActiveEventLoop: Any + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / Wayland / x11 / Orbital:** Unsupported.
+    /// - **iOS / Wayland / x11 / Orbital:** Unsupported.
     fn system_theme(&self) -> Option<Theme>;
 
     /// Sets the [`ControlFlow`].

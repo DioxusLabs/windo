@@ -37,6 +37,7 @@ use windo_core::window::{
 
 use crate::keycodes;
 use crate::safe_area::{self, SafeAreaInsets};
+use crate::theme::query_theme;
 
 static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
 
@@ -119,6 +120,7 @@ pub struct EventLoop {
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
     last_safe_area: SafeAreaInsets,
+    last_theme: Option<Theme>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -171,6 +173,7 @@ impl EventLoop {
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
             last_safe_area: SafeAreaInsets::default(),
+            last_theme: query_theme(android_app),
         })
     }
 
@@ -238,6 +241,15 @@ impl EventLoop {
                         };
 
                         app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                    }
+
+                    let current_theme = query_theme(&self.android_app);
+                    if current_theme != self.last_theme {
+                        self.last_theme = current_theme;
+                        if let Some(theme) = current_theme {
+                            let event = event::WindowEvent::ThemeChanged(theme);
+                            app.window_event(&self.window_target, GLOBAL_WINDOW, event);
+                        }
                     }
                 },
                 MainEvent::LowMemory => {
@@ -820,7 +832,7 @@ impl RootActiveEventLoop for ActiveEventLoop {
     }
 
     fn system_theme(&self) -> Option<Theme> {
-        None
+        query_theme(&self.app)
     }
 
     fn listen_device_events(&self, _allowed: DeviceEvents) {}
@@ -1133,7 +1145,7 @@ impl CoreWindow for Window {
     fn set_theme(&self, _theme: Option<Theme>) {}
 
     fn theme(&self) -> Option<Theme> {
-        None
+        query_theme(&self.app)
     }
 
     fn set_content_protected(&self, _protected: bool) {}

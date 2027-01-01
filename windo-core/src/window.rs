@@ -1567,7 +1567,7 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     ///
     /// ## Platform-specific
     ///
-    /// - **iOS / Android / x11 / Orbital:** Unsupported.
+    /// - **iOS / x11 / Orbital:** Unsupported.
     /// - **Wayland:** Only returns theme overrides.
     fn theme(&self) -> Option<Theme>;
 

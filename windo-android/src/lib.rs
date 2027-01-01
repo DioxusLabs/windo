@@ -75,6 +75,7 @@
 mod event_loop;
 mod keycodes;
 mod safe_area;
+mod theme;
 
 use std::sync::OnceLock;
 
