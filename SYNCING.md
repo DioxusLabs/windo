@@ -63,20 +63,28 @@ Or if we aren't ready to rebase onto the tip of `upstream`:
 $ ./scripts/start-rebase.sh upstream~10 -i
 ```
 
-## Renamed crates
+## Renaming winit to windo
 
-`main` renames winit's crates and their directories to `windo` and `windo-*`.
-Git follows the directory renames when rebasing, but new code from upstream
-still says `winit`, so after a rebase rename any leftover references to the
-crates, including in comments, docs and strings. To find them:
+`main` renames winit's crates to `windo` and `windo-*`, along with their
+directories and any mentions of winit in comments, docs and strings.
+`scripts/rename.sh` does all of this, so never resolve conflicts in the commit
+with its output (`Rename winit to windo`). Instead, generate it again while
+rebasing. Start an interactive rebase, and replace that commit's `pick` line
+with:
+
+```
+exec ./scripts/rename.sh && git commit -m "Rename winit to windo"
+```
+
+It needs the commit that adds the script to come before it. Changes made by hand
+go in other commits, after it.
+
+Then look through the new mentions of winit that it renamed, in case any of them
+are about winit itself. Add those to the exceptions in the script:
 
 ```sh
-$ git grep -nE 'winit(::|_(core|common|android|appkit|orbital|uikit|wayland|web|win32|x11)\b)' -- '*.rs' ':!*/changelog/*'
-$ git grep -n winit -- '*.toml' .github
-$ git grep -nP '(?<![/\w])[Ww]init\b|"[^"]*(?<!/)[Ww]init' -- '*.rs' ':!*/changelog/*'
-$ git grep -nP '(?<![/\w])[Ww]init\b' -- '*.md' ':!*/changelog/*'
+$ git diff ORIG_HEAD HEAD -- ':!*.toml' | grep -P '^\+.*(?<![\w/])[Ww]indo\b(?!::)'
 ```
 
 Type names (`WinitView`) and environment variables (`WINIT_X11_SCALE_FACTOR`)
-keep upstream's naming, to avoid needless conflicts. So do links to winit's
-issues and pull requests, and changelog entries for winit's own releases.
+keep upstream's naming. So do links to winit's repository, and the changelog.
