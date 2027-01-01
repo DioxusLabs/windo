@@ -320,6 +320,8 @@ impl RootActiveEventLoop for ActiveEventLoop {
 
                 let mut pasteboard_items = uris
                     .map(|ns_url| {
+                        // False positive before Rust 1.93, which ignores the comment below.
+                        #[allow(clippy::let_and_return)]
                         let dragging_item = NSDraggingItem::initWithPasteboardWriter(
                             NSDraggingItem::alloc(),
                             ProtocolObject::from_ref(&*ns_url),
