@@ -80,6 +80,10 @@ impl EventLoopBuilder {
     ///   `DISPLAY` respectively when building the event loop.
     /// - **Android:** must be configured with an `AndroidApp` from `android_main()` by calling
     ///   [`.with_android_app(app)`] before calling `.build()`, otherwise it'll panic.
+    /// - **Android (`android-view` feature):** must be called from the `main` that a `RustView`
+    ///   calls when it is created, and once per view. Otherwise it returns
+    ///   [`EventLoopError::NotSupported`]. [`EventLoop::run_app`] then returns immediately, and the
+    ///   view drives the application.
     ///
     /// [`platform`]: crate::platform
     #[cfg_attr(

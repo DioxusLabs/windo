@@ -5,7 +5,8 @@ A windo backend for Android that runs inside an ordinary `View`, as an alternati
 
 The application's `ApplicationHandler` is driven directly by the view's callbacks on Android's UI
 thread: there is no second event loop thread, and `EventLoop::run_app` registers the application
-and returns. See the crate documentation for usage.
+and returns. Enable `windo`'s `android-view` feature to use it; see the crate documentation for
+usage.
 
 - `src`: the Rust crate. It is built on the `android-view` crate from
   [rustview](https://github.com/nicoburns/rustview).

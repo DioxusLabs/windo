@@ -15,5 +15,4 @@ android_logger = "0.15"
 font8x8 = "0.3.1"
 log = "0.4"
 softbuffer = { version = "0.4.8", default-features = false }
-windo-android-view.workspace = true
-windo-core.workspace = true
+windo = { workspace = true, features = ["android-view"] }

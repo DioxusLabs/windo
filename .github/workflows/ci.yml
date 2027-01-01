@@ -302,6 +302,17 @@ jobs:
         tool: cargo-ndk
     - name: Lint with clippy
       run: cargo ndk -t x86_64 clippy -p windo-android-view -p windo-android-view-demo --all-targets -- -Dwarnings
+    - name: Lint windo with the android-view feature
+      run: cargo ndk -t x86_64 clippy -p windo --features android-view --all-targets -- -Dwarnings
+    - name: Check that the android-view feature conflicts with the activity features
+      run: |
+        for feature in android-native-activity android-game-activity; do
+          if output=$(cargo ndk -t x86_64 check -p windo --features "android-view,$feature" 2>&1) ||
+            ! grep -q "the \`android-view\` feature can't be enabled" <<< "$output"; then
+            echo "$output"
+            exit 1
+          fi
+        done
     - name: Build the demo library
       run: cargo ndk -t x86_64 -o windo-android-view/demo/java/src/main/jniLibs build -p windo-android-view-demo
     - uses: actions/setup-java@v4

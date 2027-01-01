@@ -192,6 +192,9 @@
 //!
 //! * `x11` (enabled by default): On Unix platforms, enables the X11 backend.
 //! * `wayland` (enabled by default): On Unix platforms, enables the Wayland backend.
+//! * `android-native-activity`, `android-game-activity`, `android-view`: On Android, select what
+//!   the application runs in: a `NativeActivity`, a `GameActivity`, or an ordinary `View`. At most
+//!   one of them can be enabled.
 //! * `rwh_06`: Implement `raw-window-handle v0.6` traits.
 //! * `serde`: Enables serialization/deserialization of certain types with [Serde](https://crates.io/crates/serde).
 //! * `mint`: Enables mint (math interoperability standard types) conversions.
@@ -300,6 +303,12 @@
 #![warn(clippy::uninlined_format_args)]
 // TODO: wasm-binding needs to be updated for that to be resolved, for now just silence it.
 #![cfg_attr(web_platform, allow(unknown_lints, renamed_and_removed_lints, wasm_c_abi))]
+
+#[cfg(all(android_platform, feature = "android-view"))]
+compile_error!(
+    "the `android-view` feature can't be enabled at the same time as `android-native-activity` or \
+     `android-game-activity`"
+);
 
 // Re-export DPI types so that users don't have to put it in Cargo.toml.
 #[doc(inline)]
