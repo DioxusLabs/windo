@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction, TextInputState};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -297,9 +297,7 @@ impl EventLoop {
             trace!("No main event to handle");
         }
 
-        while let Some(action) = self.window_target.ime.next_pending() {
-            self.dispatch_ime_action(action, app);
-        }
+        self.dispatch_pending_ime_actions(app);
 
         // temporarily decouple `android_app` from `self` so we aren't holding
         // a borrow of `self` while iterating
@@ -358,6 +356,15 @@ impl EventLoop {
         app: &mut dyn ApplicationHandler,
     ) -> InputStatus {
         let mut input_status = InputStatus::Handled;
+
+        // Text entered before this event belongs to the text field that has focus now, which the
+        // application may change in response.
+        if matches!(event, InputEvent::KeyEvent(_) | InputEvent::MotionEvent(_))
+            && let Some(text) = self.window_target.ime.unreceived_text()
+        {
+            self.dispatch_ime_text(&text, app);
+        }
+
         match event {
             InputEvent::MotionEvent(motion_event) => {
                 let device_id = Some(DeviceId::from_raw(motion_event.device_id() as i64));
@@ -570,12 +577,10 @@ impl EventLoop {
                 }
             },
             InputEvent::TextEvent(state) => {
-                for action in self.window_target.ime.handle_text(state) {
-                    self.dispatch_ime_action(action, app);
-                }
-                self.window_target.ime.finish_dispatch();
+                self.dispatch_ime_text(state, app);
             },
             InputEvent::TextAction(action) => {
+                self.dispatch_pending_ime_actions(app);
                 for action in self.window_target.ime.handle_action(*action) {
                     self.dispatch_ime_action(action, app);
                 }
@@ -586,6 +591,22 @@ impl EventLoop {
         }
 
         input_status
+    }
+
+    fn dispatch_ime_text(&self, text: &TextInputState, app: &mut dyn ApplicationHandler) {
+        // If the application just switched to another text field, tell it that the IME is enabled
+        // for it first.
+        self.dispatch_pending_ime_actions(app);
+        for action in self.window_target.ime.handle_text(text) {
+            self.dispatch_ime_action(action, app);
+        }
+        self.window_target.ime.finish_dispatch();
+    }
+
+    fn dispatch_pending_ime_actions(&self, app: &mut dyn ApplicationHandler) {
+        while let Some(action) = self.window_target.ime.next_pending() {
+            self.dispatch_ime_action(action, app);
+        }
     }
 
     fn dispatch_ime_action(&self, action: ImeAction, app: &mut dyn ApplicationHandler) {

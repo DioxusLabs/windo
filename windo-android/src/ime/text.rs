@@ -40,6 +40,34 @@ pub(crate) struct EditorState {
 }
 
 impl EditorState {
+    /// Converts Java's text and offsets, leaving out surrogates that aren't part of a pair.
+    ///
+    /// Also returns whether there were any.
+    pub(crate) fn from_utf16(
+        units: &[u16],
+        selection: Range<usize>,
+        composing: Option<Range<usize>>,
+    ) -> (Self, bool) {
+        let mut text = String::with_capacity(units.len());
+        let mut unpaired = false;
+        // The byte offset of each UTF-16 offset
+        let mut offsets = Vec::with_capacity(units.len() + 1);
+        for c in char::decode_utf16(units.iter().copied()) {
+            let (c, utf16_len) = c.map_or((None, 1), |c| (Some(c), c.len_utf16()));
+            offsets.extend(std::iter::repeat_n(text.len(), utf16_len));
+            unpaired |= c.is_none();
+            text.extend(c);
+        }
+        let to_bytes = |range: Range<usize>| {
+            let [start, end] = [range.start.min(range.end), range.start.max(range.end)]
+                .map(|offset| offsets.get(offset).copied().unwrap_or(text.len()));
+            start..end
+        };
+        let selection = to_bytes(selection);
+        let composing = composing.map(to_bytes).filter(|range| !range.is_empty());
+        (Self { text, selection, composing }, unpaired)
+    }
+
     pub(crate) fn same_text(&self, other: &Self) -> bool {
         self.text == other.text && self.selection == other.selection
     }
@@ -71,6 +99,31 @@ fn common_suffix_len(a: &str, b: &str) -> usize {
         .take_while(|(a, b)| a == b)
         .map(|(c, _)| c.len_utf8())
         .sum()
+}
+
+/// How much text has to be deleted and inserted in one place to turn `a` into `b`.
+pub(crate) fn edit_size(a: &str, b: &str) -> usize {
+    let prefix = common_prefix_len(a, b);
+    let suffix = common_suffix_len(&a[prefix..], &b[prefix..]);
+    a.len() + b.len() - 2 * (prefix + suffix)
+}
+
+/// The start of the grapheme cluster that `offset` is in, or `offset` if it is between two.
+fn grapheme_start(text: &str, offset: usize) -> usize {
+    text.grapheme_indices(true)
+        .map(|(start, _)| start)
+        .chain([text.len()])
+        .take_while(|start| *start <= offset)
+        .last()
+        .unwrap_or(0)
+}
+
+/// The end of the grapheme cluster that `offset` is in, or `offset` if it is between two.
+fn grapheme_end(text: &str, offset: usize) -> usize {
+    text.grapheme_indices(true)
+        .map(|(start, _)| start)
+        .find(|start| *start >= offset)
+        .unwrap_or(text.len())
 }
 
 /// The text that the application has, assuming it applied all events we sent.
@@ -204,26 +257,35 @@ impl TextModel {
         // Find the edit that leaves the cursor where the IME has it, if possible.
         let before = &self.text[..self.selection.start];
         let after = &self.text[self.selection.end..];
-        let kept_after = common_suffix_len(after, &new.text[new.selection.end..]);
-        let cursor = new.text.len() - kept_after;
-        let kept_before = common_prefix_len(before, &new.text[..cursor]);
+        let mut kept_after = common_suffix_len(after, &new.text[new.selection.end..]);
+        let mut kept_before = common_prefix_len(before, &new.text[..new.text.len() - kept_after]);
 
-        let before_bytes = before.len() - kept_before;
-        let after_bytes = after.len() - kept_after;
+        let deletes = kept_before < before.len() || kept_after < after.len();
+        if deletes && !self.surrounding_text {
+            // Key presses delete whole grapheme clusters, so what the IME kept of them has to be
+            // inserted again.
+            kept_before = grapheme_start(before, kept_before);
+            kept_after = after.len() - grapheme_end(after, after.len() - kept_after);
+        }
+
+        let cursor = new.text.len() - kept_after;
+        let deleted_before = &before[kept_before..];
+        let deleted_after = &after[..after.len() - kept_after];
         let inserted = &new.text[kept_before..cursor];
         let had_selection = !self.selection.is_empty();
+        let (before_bytes, after_bytes) = (deleted_before.len(), deleted_after.len());
+        let before_count = deleted_before.graphemes(true).count();
+        let after_count = deleted_after.graphemes(true).count();
 
-        if before_bytes > 0 || after_bytes > 0 {
-            let deleted_before = before[kept_before..].graphemes(true).count();
-            let deleted_after = after[..after_bytes].graphemes(true).count();
+        if deletes {
             self.clear_preedit(actions);
             if self.surrounding_text {
                 actions.push(ImeAction::Ime(Ime::DeleteSurrounding { before_bytes, after_bytes }));
             } else {
                 // The application didn't tell us about its text, so it may not be what we think
                 // it is, and byte counts could split a character.
-                actions.extend(std::iter::repeat_n(ImeAction::BACKSPACE, deleted_before));
-                actions.extend(std::iter::repeat_n(ImeAction::DELETE, deleted_after));
+                actions.extend(std::iter::repeat_n(ImeAction::BACKSPACE, before_count));
+                actions.extend(std::iter::repeat_n(ImeAction::DELETE, after_count));
             }
         }
 
@@ -513,5 +575,51 @@ mod tests {
         let model = TextModel::new(Some(&ImeSurroundingText::new("abc".into(), 3, 3).unwrap()));
         assert!(!model.matches(&ImeSurroundingText::new("bc".into(), 2, 2).unwrap()));
         assert!(!model.matches(&ImeSurroundingText::new(String::new(), 0, 0).unwrap()));
+    }
+
+    #[test]
+    fn delete_part_of_grapheme_cluster() {
+        const BACKSPACE: ImeAction = ImeAction::BACKSPACE;
+        let without_surrounding_text =
+            |marked: &str| TextModel { surrounding_text: false, ..model(marked) };
+
+        let mut text = without_surrounding_text("ae\u{301}|");
+        check(&mut text, "ae|", &[BACKSPACE, commit("e")]);
+        check(&mut text, "a|", &[BACKSPACE]);
+
+        let mut text = without_surrounding_text("|e\u{301}x");
+        check(&mut text, "|\u{301}x", &[
+            ImeAction::DELETE,
+            commit("\u{301}"),
+            ImeAction::ARROW_LEFT,
+        ]);
+
+        // Nothing is deleted
+        check(&mut without_surrounding_text("e|"), "e\u{301}|", &[commit("\u{301}")]);
+
+        check(&mut model("ae\u{301}|"), "ae|", &[delete(2, 0)]);
+    }
+
+    #[test]
+    fn unpaired_surrogates() {
+        let units: Vec<u16> = "aé😀b".encode_utf16().collect();
+        let (state, unpaired) = EditorState::from_utf16(&units, 4..4, Some(2..4));
+        assert_eq!((state, unpaired), (editor("aé[😀|]b"), false));
+
+        let (state, unpaired) = EditorState::from_utf16(&units[..3], 3..3, Some(2..3));
+        assert_eq!((state, unpaired), (editor("aé|"), true));
+
+        let (state, unpaired) = EditorState::from_utf16(&units[3..], 1..1, None);
+        assert_eq!((state, unpaired), (editor("|b"), true));
+
+        assert_eq!(EditorState::from_utf16(&[], 0..0, None), (EditorState::default(), false));
+    }
+
+    #[test]
+    fn edit_sizes() {
+        assert_eq!(edit_size("two", "two"), 0);
+        assert_eq!(edit_size("", "one"), 3);
+        assert_eq!(edit_size("aa", "aaa"), 1);
+        assert_eq!(edit_size("one two", "one too"), 2);
     }
 }

@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use android_activity::input::{ImeOptions, InputType, TextInputAction, TextInputState, TextSpan};
 use android_activity::{AndroidApp, AndroidAppWaker};
 use jni::errors::Result as JniResult;
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JCharArray, JObject, JString, JValue};
+use jni::strings::JNIStr;
 use jni::sys::{jint, jobject};
 use jni::{Env, JavaVM, bind_java_type, jni_sig, jni_str};
 use tracing::warn;
@@ -23,7 +24,7 @@ use windo_core::window::{
 };
 
 pub(crate) use self::text::ImeAction;
-use self::text::{EditorState, TextModel, byte_to_utf16_offset, utf16_to_byte_offset};
+use self::text::{EditorState, TextModel, byte_to_utf16_offset, edit_size, utf16_to_byte_offset};
 
 mod text;
 
@@ -59,13 +60,17 @@ bind_java_type! {
     }
 }
 
-/// How long after replacing the IME's text we may still see its previous state.
-const STALE_STATE_TIMEOUT: Duration = Duration::from_millis(200);
+/// How many states to compare an edit with to see if it is from before we replaced the text.
+const MAX_STALE_STATES: usize = 4;
 
-/// Releases of the Enter key arrive before this, and repeats after it.
+/// How long after replacing the IME's text we may still see edits of its previous text.
+const STALE_STATE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Releases of the Enter key that arrive before this can't be repeats.
 ///
-/// Android starts repeating keys after 400 ms, or later if the user configured it.
-const ENTER_REPEAT_DELAY: Duration = Duration::from_millis(380);
+/// Android starts repeating keys after 400 ms, or later if the user configured it. This is less,
+/// because we may have received the press late.
+const ENTER_REPEAT_DELAY: Duration = Duration::from_millis(250);
 
 /// The longest time between two repeats of the Enter key.
 const ENTER_REPEAT_INTERVAL: Duration = Duration::from_millis(150);
@@ -149,8 +154,14 @@ struct ImeState {
     model: TextModel,
     /// The last state we received from or sent to the IME.
     editor: EditorState,
-    /// The state of the IME before we replaced it, and when we did.
-    stale_editor: Option<(EditorState, Instant)>,
+    /// Whether we ever received text from the IME. Always `false` with `NativeActivity`.
+    received_text: bool,
+    /// The states of the IME from before we replaced its text, until we see the new text.
+    stale_editors: Vec<EditorState>,
+    /// When we last replaced the text of the IME, until we see the new text.
+    replaced_at: Option<Instant>,
+    /// Whether the IME's text has to be replaced because it isn't valid Unicode.
+    repair_pending: bool,
     /// Whether to call [`restart_input`] once the text that we set has been applied.
     restart_pending: bool,
     enter_key: EnterKey,
@@ -164,11 +175,50 @@ struct ImeState {
 impl ImeState {
     /// Replaces the text of the IME with that of the model.
     fn set_editor_state(&mut self, app: &AndroidApp) {
+        // The IME may have made edits that we haven't received yet.
+        let current = self.current_text(app).map(|text| EditorState::from_android(&text));
         let editor = self.model.editor_state();
         app.set_text_input_state(editor.to_android());
         let previous = std::mem::replace(&mut self.editor, editor);
-        self.stale_editor = Some((previous, Instant::now()));
+        if self.replaced_at.is_none() {
+            self.stale_editors.clear();
+        }
+        self.add_stale_editor(previous);
+        if let Some(current) = current {
+            self.add_stale_editor(current);
+        }
+        self.replaced_at = Some(Instant::now());
+        self.repair_pending = false;
         self.restart_pending = true;
+    }
+
+    /// Returns the text that the IME has now, even if we haven't received it yet.
+    fn current_text(&self, app: &AndroidApp) -> Option<TextInputState> {
+        // `android-activity` dereferences a null pointer if there never was any text.
+        self.received_text.then(|| app.text_input_state())
+    }
+
+    fn add_stale_editor(&mut self, editor: EditorState) {
+        if !self.stale_editors.contains(&editor) {
+            if self.stale_editors.len() == MAX_STALE_STATES {
+                self.stale_editors.remove(0);
+            }
+            self.stale_editors.push(editor);
+        }
+    }
+
+    /// Whether `editor` is the result of editing the text from before we replaced it, which may
+    /// have belonged to another text field.
+    fn is_stale(&self, editor: &EditorState) -> bool {
+        if self.replaced_at.is_none_or(|at| at.elapsed() >= STALE_STATE_TIMEOUT)
+            || self.editor.same_text(editor)
+        {
+            return false;
+        }
+        let size = edit_size(&self.editor.text, &editor.text);
+        self.stale_editors
+            .iter()
+            .any(|stale| stale.same_text(editor) || edit_size(&stale.text, &editor.text) < size)
     }
 
     fn show_soft_input(&mut self, app: &AndroidApp) {
@@ -340,26 +390,39 @@ impl ImeHandler {
     /// the returned actions.
     pub(crate) fn handle_text(&self, text: &TextInputState) -> Vec<ImeAction> {
         let mut state = self.lock();
+        state.received_text = true;
         if state.capabilities.is_none() {
             return Vec::new();
         }
 
-        let editor = EditorState::from_android(text);
-        if let Some((stale, since)) = state.stale_editor.take()
-            && since.elapsed() < STALE_STATE_TIMEOUT
-            && stale.same_text(&editor)
-            && !state.editor.same_text(&editor)
-        {
-            state.stale_editor = Some((stale, since));
+        let mut editor = EditorState::from_android(text);
+        let mut unpaired_surrogates = false;
+        if editor.text.is_empty() && !state.editor.text.is_empty() {
+            // `android-activity` also reports an empty text if it failed to decode it, which
+            // happens when the IME deletes half of a surrogate pair.
+            match query_editor_state(&self.app) {
+                Ok(Some(state)) => (editor, unpaired_surrogates) = state,
+                Ok(None) => return Vec::new(),
+                Err(err) => {
+                    warn!("Failed to query the text of the IME: {err}");
+                    return Vec::new();
+                },
+            }
+        }
+
+        if state.is_stale(&editor) {
+            state.add_stale_editor(editor);
             return Vec::new();
         }
+        state.stale_editors.clear();
+        state.replaced_at = None;
+        let TextInputState { selection, compose_region, .. } = editor.to_android();
 
         // `GameTextInput` also reports the text that we set, but if the IME already edited it then
         // we may only see the result.
         if state.has_focus && std::mem::take(&mut state.restart_pending) {
             self.app.run_on_java_main_thread(Box::new({
                 let app = self.app.clone();
-                let selection = text.selection;
                 let show = std::mem::take(&mut state.show_on_applied);
                 move || {
                     if let Err(err) = restart_input(&app, selection) {
@@ -374,7 +437,6 @@ impl ImeHandler {
         } else if state.editor != editor {
             self.app.run_on_java_main_thread(Box::new({
                 let app = self.app.clone();
-                let (selection, compose_region) = (text.selection, text.compose_region);
                 move || {
                     if let Err(err) = update_selection(&app, selection, compose_region) {
                         warn!("Failed to report the cursor to the IME: {err}");
@@ -384,6 +446,8 @@ impl ImeHandler {
         }
 
         let actions = state.model.apply(&editor);
+        // If nothing changed, the IME may still be about to insert the other half of the pair.
+        state.repair_pending = unpaired_surrogates && !actions.is_empty();
         state.editor = editor;
         state.dispatching = true;
         actions
@@ -405,6 +469,21 @@ impl ImeHandler {
             state.model = TextModel::new(None);
             state.set_editor_state(&self.app);
         }
+        if state.repair_pending {
+            state.set_editor_state(&self.app);
+        }
+    }
+
+    /// Returns the text of the IME if it has edits that we haven't received yet.
+    ///
+    /// `android-activity` reports text after all other input, even if it was entered earlier.
+    pub(crate) fn unreceived_text(&self) -> Option<TextInputState> {
+        let state = self.lock();
+        if state.capabilities.is_none() || state.replaced_at.is_some() {
+            return None;
+        }
+        let text = state.current_text(&self.app)?;
+        (EditorState::from_android(&text) != state.editor).then_some(text)
     }
 
     /// Handles the action key of the IME, or the Enter key of a hardware keyboard.
@@ -476,6 +555,77 @@ fn update_selection(
             compose_end,
         )
     })
+}
+
+/// Reads the text directly from Java, and returns whether it has unpaired surrogates.
+fn query_editor_state(app: &AndroidApp) -> JniResult<Option<(EditorState, bool)>> {
+    const BASE_INPUT_CONNECTION: &JNIStr = jni_str!("android/view/inputmethod/BaseInputConnection");
+
+    let mut state = None;
+    with_input_method_manager(app, |env, activity, view, _| {
+        let editor_info = env
+            .call_method(
+                activity,
+                jni_str!("getImeEditorInfo"),
+                jni_sig!("()Landroid/view/inputmethod/EditorInfo;"),
+                &[],
+            )?
+            .l()?;
+        // This always returns the same object.
+        let connection = env
+            .call_method(
+                view,
+                jni_str!("onCreateInputConnection"),
+                jni_sig!(
+                    "(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/\
+                     InputConnection;"
+                ),
+                &[JValue::Object(&editor_info)],
+            )?
+            .l()?;
+        if connection.is_null() {
+            return Ok(());
+        }
+        let editable = env
+            .call_method(
+                &connection,
+                jni_str!("getEditable"),
+                jni_sig!("()Landroid/text/Editable;"),
+                &[],
+            )?
+            .l()?;
+        let text = env
+            .call_method(&editable, jni_str!("toString"), jni_sig!("()Ljava/lang/String;"), &[])?
+            .l()?;
+        let chars = env.call_method(&text, jni_str!("toCharArray"), jni_sig!("()[C"), &[])?.l()?;
+        let chars = env.cast_local::<JCharArray>(chars)?;
+        let mut units = vec![0; chars.len(env)?];
+        chars.get_region(env, 0, &mut units)?;
+
+        let mut offsets = [0; 4];
+        for (offset, (class, method)) in offsets.iter_mut().zip([
+            (jni_str!("android/text/Selection"), jni_str!("getSelectionStart")),
+            (jni_str!("android/text/Selection"), jni_str!("getSelectionEnd")),
+            (BASE_INPUT_CONNECTION, jni_str!("getComposingSpanStart")),
+            (BASE_INPUT_CONNECTION, jni_str!("getComposingSpanEnd")),
+        ]) {
+            let signature = if class == BASE_INPUT_CONNECTION {
+                jni_sig!("(Landroid/text/Spannable;)I")
+            } else {
+                jni_sig!("(Ljava/lang/CharSequence;)I")
+            };
+            let args = [JValue::Object(&editable)];
+            *offset = env.call_static_method(class, method, signature, &args)?.i()?;
+        }
+        let [start, end, composing_start, composing_end] = offsets;
+        let range =
+            |start: jint, end: jint| Some(usize::try_from(start).ok()?..usize::try_from(end).ok()?);
+        let selection = range(start, end).unwrap_or(units.len()..units.len());
+        let composing = range(composing_start, composing_end);
+        state = Some(EditorState::from_utf16(&units, selection, composing));
+        Ok(())
+    })?;
+    Ok(state)
 }
 
 /// Calls `f` with the activity, its focused view and the `InputMethodManager`, if there are any.
@@ -588,6 +738,28 @@ mod tests {
     }
 
     #[test]
+    fn stale_edits() {
+        let editor = |text: &str| EditorState {
+            text: text.into(),
+            selection: text.len()..text.len(),
+            composing: None,
+        };
+        let mut state = ImeState {
+            editor: editor("two"),
+            stale_editors: vec![editor("")],
+            replaced_at: Some(Instant::now()),
+            ..Default::default()
+        };
+        assert!(state.is_stale(&editor("")));
+        assert!(state.is_stale(&editor("one")));
+        assert!(!state.is_stale(&editor("two")));
+        assert!(!state.is_stale(&editor("two3")));
+
+        state.replaced_at = None;
+        assert!(!state.is_stale(&editor("one")));
+    }
+
+    #[test]
     fn enter_key_presses() {
         let start = Instant::now();
         let presses = |times: &[u64]| {
@@ -597,9 +769,10 @@ mod tests {
         };
         assert_eq!(presses(&[0, 80, 150, 220]), [0, 150]);
         // Slow press
-        assert_eq!(presses(&[0, 350, 500, 600]), [0, 500]);
+        assert_eq!(presses(&[0, 300, 500, 600]), [0, 500]);
         // Repeats
         assert_eq!(presses(&[0, 400, 450, 500, 510, 900, 950]), [0, 900]);
+        assert_eq!(presses(&[0, 300, 350, 400, 410]), [0]);
         // Lost release
         assert_eq!(presses(&[0, 5000, 5100]), [0, 5000]);
     }
