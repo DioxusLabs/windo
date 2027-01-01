@@ -1,5 +1,5 @@
 //! A plain windo `ApplicationHandler`, rendered with softbuffer, running inside a `RustView`
-//! through `windo-android-view`.
+//! through `windo`'s `android-view` feature.
 //!
 //! Nothing in `App` is Android-specific, and there is no JNI here: the Java `RustView` calls
 //! `main`, at the bottom of this file.
@@ -12,14 +12,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use font8x8::UnicodeFonts;
-use windo_android_view::{EventLoop, Plain};
-use windo_core::application::ApplicationHandler;
-use windo_core::event::{
-    ElementState, FingerId, PointerKind, PointerSource, StartCause, WindowEvent,
-};
-use windo_core::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use windo_core::keyboard::{Key, NamedKey};
-use windo_core::window::{
+use windo::application::ApplicationHandler;
+use windo::event::{ElementState, FingerId, PointerKind, PointerSource, StartCause, WindowEvent};
+use windo::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use windo::keyboard::{Key, NamedKey};
+use windo::window::{
     ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, Theme, Window, WindowAttributes,
     WindowId,
 };
@@ -428,10 +425,10 @@ pub fn main() {
             .with_tag("windo-demo"),
     );
     // `RustView` installs the view's event loop before calling `main`.
-    let event_loop = EventLoop::current().expect("main was not called by a RustView");
+    let event_loop = EventLoop::new().expect("main was not called by a RustView");
     let app = App::new(event_loop.create_proxy());
     // Register and return: `App` is driven from the view's callbacks on the UI thread.
-    event_loop.register_app(Plain(app));
+    event_loop.run_app(Box::new(app)).unwrap();
 }
 
-windo_android_view::android_view_main!(main);
+windo::platform::android_view::android_view_main!(main);

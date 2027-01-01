@@ -6,8 +6,9 @@
 //! registers its handler when the view is constructed and returns, and the handler is then
 //! called directly from the view's callbacks.
 //!
-//! This crate depends only on `windo-core`, so it can be used without the `windo` crate (which
-//! unconditionally depends on `android-activity` on Android).
+//! Applications normally use it through `windo`'s `android-view` feature, which re-exports this
+//! crate as `windo::platform::android_view`. It depends only on `windo-core`, so it can also be
+//! used without `windo`.
 //!
 //! # Usage
 //!
@@ -17,14 +18,16 @@
 //!
 //! ```ignore
 //! fn main() {
-//!     let event_loop = windo_android_view::EventLoop::current().unwrap();
+//!     let event_loop = windo::event_loop::EventLoop::new().unwrap();
 //!     // `run_app` registers the application and returns.
 //!     event_loop.run_app(Box::new(MyApp::default())).unwrap();
 //! }
 //!
 //! // Needed in a `cdylib`, which has no `main` of its own; optional in a binary:
-//! windo_android_view::android_view_main!(main);
+//! windo::platform::android_view::android_view_main!(main);
 //! ```
+//!
+//! Without `windo`, use [`EventLoop::current`] and [`android_view_main!`] instead.
 //!
 //! `main` runs once per view, so again when the activity is recreated: process-wide setup in
 //! it must tolerate being repeated.
