@@ -34,11 +34,11 @@
 //! it does; otherwise the new view starts out with the new theme.
 //!
 //! This crate implements the `RustView` class itself, so the application shouldn't. Views
-//! that aren't driven by winit need their own subclass that overrides `newViewPeer`; see
+//! that aren't driven by winit need their own `AbstractRustView` subclass; see
 //! [`android_view::register_view_class`].
 //!
-//! To bind a `RustView` subclass to winit yourself, create the loop with [`EventLoop::new`] in
-//! its native `newViewPeer` and return [`EventLoop::register_app`]'s result.
+//! To bind an `AbstractRustView` subclass to winit yourself, create the loop with
+//! [`EventLoop::new`] in its native `newViewPeer` and return [`EventLoop::register_app`]'s result.
 //!
 //! # How winit's model maps onto a view
 //!
