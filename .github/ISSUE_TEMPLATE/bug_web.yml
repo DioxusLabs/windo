@@ -42,10 +42,10 @@ body:
     validations:
       required: true
   - type: textarea
-    id: winit-version
+    id: windo-version
     attributes:
-      label: Winit version
-      description: What version of Winit are you using?
+      label: Windo version
+      description: What version of Windo are you using?
       placeholder: 0.29.11
     validations:
       required: true
