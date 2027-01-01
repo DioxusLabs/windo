@@ -259,6 +259,58 @@
 //! |32-bit ARM Android                  |`arm-linux-androideabi`             |Android        |
 //! |64-bit SPARC Linux with glibc       |`sparc64-unknown-linux-gnu`         |X11, Wayland   |
 //!
+//! # Text input
+//!
+//! An application with text fields of its own can implement [`Handler`], which extends
+//! [`ApplicationHandler`] with methods that all have defaults, and run it with
+//! [`run_app`](crate::run_app). The system then reads and edits the focused document through
+//! [`Handler::text_input`], see [`text_input`]. An ordinary `ApplicationHandler` runs the same way
+//! as [`Plain(app)`](Plain).
+//!
+//! What the system asks of the application goes through the handler. What the application tells the
+//! system goes through [`windo::Window`](crate::Window), which extends [`Window`] the same way;
+//! [`windo::create_window`](crate::create_window) creates one.
+//!
+//! - Where events and requests are enough to implement this, [`App`] wraps the `Handler` in an
+//!   ordinary `ApplicationHandler`. This works on every backend and with every way of running one
+//!   (`run_app`, `run_app_on_demand`, `pump_app_events`). It reaches the application's windows
+//!   through [`Handler::window`], and finds what they were asked in the [`WindowAdapter`] that
+//!   [`windo::create_window`](crate::create_window) returns.
+//! - Where the platform has to call the handler itself (AppKit, UIKit, Android, TSF), the backend
+//!   has its own entry point taking a `Box<dyn Handler>`, and [`run_app`](crate::run_app) calls it.
+//!   No backend has one yet.
+//!
+//! ```no_run
+//! use windo::Handler;
+//! use windo::application::ApplicationHandler;
+//! use windo::event::WindowEvent;
+//! use windo::event_loop::{ActiveEventLoop, EventLoop};
+//! use windo::text_input::TextInputClient;
+//! use windo::window::WindowId;
+//!
+//! struct MyApp {
+//!     // field: MyTextField,
+//! }
+//!
+//! impl ApplicationHandler for MyApp {
+//!     fn can_create_surfaces(&mut self, _event_loop: &dyn ActiveEventLoop) {}
+//!
+//!     fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+//! }
+//!
+//! impl Handler for MyApp {
+//!     fn text_input(&mut self, _window: WindowId) -> Option<&mut dyn TextInputClient> {
+//!         // Some(&mut self.field)
+//!         None
+//!     }
+//! }
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     windo::run_app(EventLoop::new()?.into_backend(), Box::new(MyApp {}))?;
+//!     Ok(())
+//! }
+//! ```
+//!
 //! [`EventLoop`]: event_loop::EventLoop
 //! [`EventLoop::new()`]: event_loop::EventLoop::new
 //! [`EventLoop::run_app()`]: event_loop::EventLoop::run_app
@@ -297,6 +349,7 @@
 pub use dpi;
 pub use rwh_06 as raw_window_handle;
 
+mod app;
 #[cfg(any(doc, doctest, test))]
 pub mod changelog;
 pub mod event_loop;
@@ -308,3 +361,23 @@ mod os_error;
 mod platform_impl;
 
 pub mod platform;
+pub mod text_input;
+mod window_adapter;
+
+pub use app::App;
+pub use windo_core::{Handler, Plain, Window};
+pub use window_adapter::{WindowAdapter, create_window};
+
+/// Run a [`Handler`] on the event loop, like [`EventLoop::run_app`](event_loop::EventLoop::run_app)
+/// runs an [`ApplicationHandler`](application::ApplicationHandler).
+///
+/// `event_loop` is what [`EventLoop::into_backend`](event_loop::EventLoop::into_backend) returns,
+/// or a backend's own event loop.
+pub fn run_app(
+    event_loop: Box<dyn windo_core::event_loop::EventLoopProvider>,
+    app: Box<dyn Handler>,
+) -> Result<(), error::EventLoopError> {
+    // A backend that takes the handler directly is tried here first, by downcasting
+    // `event_loop` to its type.
+    event_loop.run_app(Box::new(App::new(app)))
+}

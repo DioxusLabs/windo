@@ -75,6 +75,7 @@ dpi.workspace = true
 rwh_06.workspace = true
 serde = { workspace = true, optional = true }
 smol_str.workspace = true
+text-input-client.workspace = true
 tracing.workspace = true
 windo-core.workspace = true
 

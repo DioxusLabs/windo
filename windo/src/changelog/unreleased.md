@@ -62,6 +62,17 @@ changelog entry.
 - Add `EventTime` and `WindowEvent::event_time()`, implemented on Android, iOS, macOS, Wayland,
   Web, Windows, and X11.
 - Add `HistoricalMoveEvent`, reported in `WindowEvent::PointerMoved::history`.
+- Add the `text-input-client` crate with the `TextInputClient` trait: a text document that the
+  system's text input reads and edits. It doesn't depend on Windo.
+- Add `Handler`, which extends `ApplicationHandler` with text input through a `TextInputClient`
+  instead of `WindowEvent::Ime` and `Window::request_ime_update()`, see the `text_input` module. It
+  is run with `windo::run_app()` or wrapped in `windo::App`.
+- Add `windo::Window`, which extends `window::Window` and is created with `windo::create_window()`:
+  `send_ime_update()` tells the system what changed in a text input document, and
+  `show_keyboard()` and `hide_keyboard()` control the on-screen keyboard while the document
+  keeps focus.
+- Add `Handler::keyboard_visibility_changed()`, to learn when the on-screen keyboard is
+  shown and what part of the window it covers.
 
 ### Changed
 
