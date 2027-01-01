@@ -2,7 +2,7 @@
 //! through `windo`'s `android-view` feature.
 //!
 //! Nothing in `App` is Android-specific, and there is no JNI here: the Java `RustView` calls
-//! `main`, at the bottom of this file.
+//! `run`, at the bottom of this file.
 
 #![cfg(target_os = "android")]
 
@@ -418,17 +418,17 @@ impl Canvas<'_> {
     }
 }
 
-pub fn main() {
+pub fn run() {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Debug)
             .with_tag("windo-demo"),
     );
-    // `RustView` installs the view's event loop before calling `main`.
-    let event_loop = EventLoop::new().expect("main was not called by a RustView");
+    // `RustView` installs the view's event loop before calling `run`.
+    let event_loop = EventLoop::new().expect("run was not called by a RustView");
     let app = App::new(event_loop.create_proxy());
     // Register and return: `App` is driven from the view's callbacks on the UI thread.
     event_loop.run_app(Box::new(app)).unwrap();
 }
 
-windo::platform::android_view::android_view_main!(main);
+windo::platform::android_view::android_view_main!(run);
