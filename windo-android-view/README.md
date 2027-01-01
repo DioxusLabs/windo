@@ -22,7 +22,8 @@ repository root:
 
 ```sh
 cargo ndk -t x86_64 -o windo-android-view/demo/java/src/main/jniLibs build -p windo-android-view-demo
-./gradlew :windo-android-view-demo:installDebug
+cd windo-android-view/demo
+./gradlew installDebug
 ```
 
 ## Limitations

@@ -19,4 +19,4 @@ dependencyResolutionManagement {
 }
 
 include ':windo-android-view-demo'
-project(':windo-android-view-demo').projectDir = file('windo-android-view/demo/java')
+project(':windo-android-view-demo').projectDir = file('java')
