@@ -66,8 +66,6 @@ changelog entry.
 - **Breaking:** Rename the `winit` crate to `windo`, and every `winit-*` crate to `windo-*`. Replace
   `winit` with `windo` in `Cargo.toml` and `winit::` with `windo::` in paths. Type names, Cargo
   features and `WINIT_*` environment variables are unchanged.
-- The default window title is now `"windo window"` instead of `"winit window"`.
-- On macOS and iOS, the Objective-C classes are now registered as `Windo*` instead of `Winit*`.
 - Add an `event_time: Option<EventTime>` field to the `WindowEvent` variants `KeyboardInput`,
   `PointerMoved`, `PointerEntered`, `PointerLeft`, `MouseWheel`, `PointerButton`, `HoldGesture`,
   `PinchGesture`, `PanGesture`, `DoubleTapGesture`, `RotationGesture` and `TouchpadPressure`. It
