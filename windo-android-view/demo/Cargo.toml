@@ -7,7 +7,7 @@ rust-version.workspace = true
 version = "0.0.0"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 name = "main"
 
 [target.'cfg(target_os = "android")'.dependencies]
