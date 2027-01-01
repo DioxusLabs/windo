@@ -72,6 +72,18 @@
 #![cfg(target_os = "android")]
 #![warn(clippy::exhaustive_enums)]
 
+/// Evaluates `$expr` and returns `Ok(None)` early if the resulting pointer or JNI reference is
+/// null.
+macro_rules! non_null {
+    ($expr:expr) => {{
+        let val = $expr;
+        if val.is_null() {
+            return Ok(None);
+        }
+        val
+    }};
+}
+
 mod event_loop;
 mod ime;
 mod keycodes;

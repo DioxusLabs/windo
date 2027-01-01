@@ -133,7 +133,7 @@ pub(crate) struct TextModel {
     pub(crate) text: String,
     pub(crate) selection: Range<usize>,
     pub(crate) preedit: String,
-    pub(crate) preedit_cursor: Option<(usize, usize)>,
+    preedit_cursor: Option<(usize, usize)>,
     /// Whether the application reports its text to us.
     pub(crate) surrounding_text: bool,
 }
@@ -250,7 +250,7 @@ impl TextModel {
 
     fn apply_edit(&mut self, new: &EditorState, actions: &mut Vec<ImeAction>) {
         if new.text == self.text {
-            self.clear_preedit(actions);
+            actions.extend(self.clear_preedit());
             return;
         }
 
@@ -278,7 +278,7 @@ impl TextModel {
         let after_count = deleted_after.graphemes(true).count();
 
         if deletes {
-            self.clear_preedit(actions);
+            actions.extend(self.clear_preedit());
             if self.surrounding_text {
                 actions.push(ImeAction::Ime(Ime::DeleteSurrounding { before_bytes, after_bytes }));
             } else {
@@ -292,7 +292,7 @@ impl TextModel {
         if !inserted.is_empty() {
             self.commit(inserted, actions);
         } else {
-            self.clear_preedit(actions);
+            actions.extend(self.clear_preedit());
             if had_selection {
                 actions.push(ImeAction::BACKSPACE);
             }
@@ -345,11 +345,10 @@ impl TextModel {
             _ => (text, false),
         };
         if text.is_empty() {
-            self.clear_preedit(actions);
+            actions.extend(self.clear_preedit());
         } else {
             actions.push(ImeAction::Ime(Ime::Commit(text.to_owned())));
-            self.preedit.clear();
-            self.preedit_cursor = None;
+            self.take_preedit();
         }
         if enter {
             actions.push(ImeAction::ENTER);
@@ -358,23 +357,24 @@ impl TextModel {
 
     /// Makes the preedit part of the text, while the IME may still be composing it.
     pub(crate) fn commit_preedit(&mut self, actions: &mut Vec<ImeAction>) {
-        if self.preedit.is_empty() {
+        let preedit = self.take_preedit();
+        if preedit.is_empty() {
             return;
         }
-        let preedit = std::mem::take(&mut self.preedit);
-        self.preedit_cursor = None;
         self.text.replace_range(self.selection.clone(), &preedit);
         let cursor = self.selection.start + preedit.len();
         self.selection = cursor..cursor;
         actions.push(ImeAction::Ime(Ime::Commit(preedit)));
     }
 
-    fn clear_preedit(&mut self, actions: &mut Vec<ImeAction>) {
-        if !self.preedit.is_empty() {
-            actions.push(ImeAction::clear_preedit());
-            self.preedit.clear();
-            self.preedit_cursor = None;
-        }
+    /// Removes the preedit, returning what the application has to do to follow.
+    pub(crate) fn clear_preedit(&mut self) -> Option<ImeAction> {
+        (!self.take_preedit().is_empty()).then(ImeAction::clear_preedit)
+    }
+
+    fn take_preedit(&mut self) -> String {
+        self.preedit_cursor = None;
+        std::mem::take(&mut self.preedit)
     }
 }
 

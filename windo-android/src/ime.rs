@@ -4,7 +4,10 @@
 //! and sends us the whole resulting state. We keep a model of the text that the application has,
 //! and turn the difference between the two into events.
 
+mod text;
+
 use std::collections::VecDeque;
+use std::fmt;
 use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -12,8 +15,7 @@ use std::time::{Duration, Instant};
 use android_activity::input::{ImeOptions, InputType, TextInputAction, TextInputState, TextSpan};
 use android_activity::{AndroidApp, AndroidAppWaker};
 use jni::errors::Result as JniResult;
-use jni::objects::{JCharArray, JObject, JString, JValue};
-use jni::strings::JNIStr;
+use jni::objects::{JCharArray, JString};
 use jni::sys::{jint, jobject};
 use jni::{Env, JavaVM, bind_java_type, jni_sig, jni_str};
 use tracing::warn;
@@ -26,10 +28,82 @@ use windo_core::window::{
 pub(crate) use self::text::ImeAction;
 use self::text::{EditorState, TextModel, byte_to_utf16_offset, edit_size, utf16_to_byte_offset};
 
-mod text;
+bind_java_type! {
+    EditorInfo => "android.view.inputmethod.EditorInfo",
+    fields {
+        initial_sel_start: jint,
+        initial_sel_end: jint,
+    }
+}
+
+bind_java_type! {
+    InputConnection => "android.view.inputmethod.InputConnection",
+}
+
+bind_java_type! {
+    Spannable => "android.text.Spannable",
+    is_instance_of {
+        JCharSequence,
+    },
+}
+
+bind_java_type! {
+    Editable => "android.text.Editable",
+    type_map {
+        Spannable => "android.text.Spannable",
+    },
+    is_instance_of {
+        JCharSequence,
+        Spannable,
+    },
+    methods {
+        fn to_java_string {
+            sig = () -> JString,
+            name = "toString",
+        },
+    }
+}
+
+bind_java_type! {
+    Selection => "android.text.Selection",
+    methods {
+        static fn get_selection_start(text: JCharSequence) -> jint,
+        static fn get_selection_end(text: JCharSequence) -> jint,
+    }
+}
+
+bind_java_type! {
+    BaseInputConnection => "android.view.inputmethod.BaseInputConnection",
+    type_map {
+        Editable => "android.text.Editable",
+        Spannable => "android.text.Spannable",
+    },
+    methods {
+        fn get_editable() -> Editable,
+        static fn get_composing_span_start(text: Spannable) -> jint,
+        static fn get_composing_span_end(text: Spannable) -> jint,
+    }
+}
 
 bind_java_type! {
     View => "android.view.View",
+    type_map {
+        EditorInfo => "android.view.inputmethod.EditorInfo",
+        InputConnection => "android.view.inputmethod.InputConnection",
+    },
+    methods {
+        fn on_create_input_connection(editor_info: EditorInfo) -> InputConnection,
+    }
+}
+
+bind_java_type! {
+    GameActivity => "com.google.androidgamesdk.GameActivity",
+    type_map {
+        EditorInfo => "android.view.inputmethod.EditorInfo",
+    },
+    methods {
+        fn get_ime_editor_info() -> EditorInfo,
+    }
 }
 
 bind_java_type! {
@@ -147,9 +221,9 @@ struct ImeState {
     has_focus: bool,
     /// Whether the keyboard was requested before the window got focus, which Android ignores.
     show_on_focus: bool,
-    /// Whether to show the keyboard once more after the text that we set has been applied. Android
-    /// can lose a request made right after the window gained focus.
-    show_on_applied: bool,
+    /// Whether to show the keyboard once more after calling [`restart_input`]. Android can lose a
+    /// request made right after the window gained focus.
+    show_after_restart: bool,
     hint_and_purpose: (ImeHint, ImePurpose),
     model: TextModel,
     /// The last state we received from or sent to the IME.
@@ -242,9 +316,7 @@ impl ImeState {
             return;
         }
         // The application changed its text or cursor by itself, which ends the composition.
-        if !self.model.preedit.is_empty() {
-            self.pending.push_back(ImeAction::clear_preedit());
-        }
+        self.pending.extend(self.model.clear_preedit());
         self.model = TextModel::new(Some(text));
         self.set_editor_state(app);
     }
@@ -257,8 +329,8 @@ pub(crate) struct ImeHandler {
     state: Mutex<ImeState>,
 }
 
-impl std::fmt::Debug for ImeHandler {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ImeHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImeHandler").field("state", &self.state).finish_non_exhaustive()
     }
 }
@@ -277,7 +349,7 @@ impl ImeHandler {
         let mut state = self.lock();
         state.capabilities = None;
         state.show_on_focus = false;
-        state.show_on_applied = false;
+        state.show_after_restart = false;
         state.pending.clear();
     }
 
@@ -316,7 +388,7 @@ impl ImeHandler {
                     self.notify(&mut state, Ime::Disabled);
                 }
                 state.show_on_focus = false;
-                state.show_on_applied = false;
+                state.show_after_restart = false;
                 self.app.hide_soft_input(true);
             },
             _ => return Err(ImeRequestError::NotSupported),
@@ -332,11 +404,7 @@ impl ImeHandler {
             state.hint_and_purpose = hint_and_purpose;
             state.set_editor_info(&self.app);
             // This also ends the composition.
-            if !state.model.preedit.is_empty() {
-                state.pending.push_back(ImeAction::clear_preedit());
-                state.model.preedit.clear();
-                state.model.preedit_cursor = None;
-            }
+            state.pending.extend(state.model.clear_preedit());
             state.set_editor_state(&self.app);
         }
 
@@ -363,7 +431,7 @@ impl ImeHandler {
         if has_focus && state.show_on_focus {
             state.show_soft_input(&self.app);
             state.set_editor_state(&self.app);
-            state.show_on_applied = true;
+            state.show_after_restart = true;
         } else if has_focus && state.capabilities.is_some() && state.model.preedit.is_empty() {
             // Android starts input again, so the IME has to be told where the cursor is now.
             state.set_editor_state(&self.app);
@@ -395,55 +463,16 @@ impl ImeHandler {
             return Vec::new();
         }
 
-        let mut editor = EditorState::from_android(text);
-        let mut unpaired_surrogates = false;
-        if editor.text.is_empty() && !state.editor.text.is_empty() {
-            // `android-activity` also reports an empty text if it failed to decode it, which
-            // happens when the IME deletes half of a surrogate pair.
-            match query_editor_state(&self.app) {
-                Ok(Some(state)) => (editor, unpaired_surrogates) = state,
-                Ok(None) => return Vec::new(),
-                Err(err) => {
-                    warn!("Failed to query the text of the IME: {err}");
-                    return Vec::new();
-                },
-            }
-        }
-
+        let Some((editor, unpaired_surrogates)) = self.decode_text(&state, text) else {
+            return Vec::new();
+        };
         if state.is_stale(&editor) {
             state.add_stale_editor(editor);
             return Vec::new();
         }
         state.stale_editors.clear();
         state.replaced_at = None;
-        let TextInputState { selection, compose_region, .. } = editor.to_android();
-
-        // `GameTextInput` also reports the text that we set, but if the IME already edited it then
-        // we may only see the result.
-        if state.has_focus && std::mem::take(&mut state.restart_pending) {
-            self.app.run_on_java_main_thread(Box::new({
-                let app = self.app.clone();
-                let show = std::mem::take(&mut state.show_on_applied);
-                move || {
-                    if let Err(err) = restart_input(&app, selection) {
-                        warn!("Failed to restart the IME: {err}");
-                    }
-                    // Android can drop requests to show the keyboard made before the restart.
-                    if show {
-                        app.show_soft_input(true);
-                    }
-                }
-            }));
-        } else if state.editor != editor {
-            self.app.run_on_java_main_thread(Box::new({
-                let app = self.app.clone();
-                move || {
-                    if let Err(err) = update_selection(&app, selection, compose_region) {
-                        warn!("Failed to report the cursor to the IME: {err}");
-                    }
-                }
-            }));
-        }
+        self.report_cursor(&mut state, &editor);
 
         let actions = state.model.apply(&editor);
         // If nothing changed, the IME may still be about to insert the other half of the pair.
@@ -451,6 +480,50 @@ impl ImeHandler {
         state.editor = editor;
         state.dispatching = true;
         actions
+    }
+
+    /// Converts text from the IME, and returns whether it has unpaired surrogates.
+    fn decode_text(&self, state: &ImeState, text: &TextInputState) -> Option<(EditorState, bool)> {
+        if !text.text.is_empty() || state.editor.text.is_empty() {
+            return Some((EditorState::from_android(text), false));
+        }
+        // `android-activity` also reports an empty text if it failed to decode it, which happens
+        // when the IME deletes half of a surrogate pair.
+        query_editor_state(&self.app)
+            .inspect_err(|err| warn!("Failed to query the text of the IME: {err:?}"))
+            .ok()?
+    }
+
+    /// Tells the IME where the cursor is in `editor`, restarting it if we replaced its text.
+    fn report_cursor(&self, state: &mut ImeState, editor: &EditorState) {
+        let TextInputState { selection, compose_region, .. } = editor.to_android();
+
+        // `GameTextInput` also reports the text that we set, but if the IME already edited it then
+        // we may only see the result.
+        if state.has_focus && std::mem::take(&mut state.restart_pending) {
+            self.app.run_on_java_main_thread(Box::new({
+                let app = self.app.clone();
+                let show = std::mem::take(&mut state.show_after_restart);
+                move || {
+                    if let Err(err) = restart_input(&app, selection) {
+                        warn!("Failed to restart the IME: {err:?}");
+                    }
+                    // Android can drop requests to show the keyboard made before the restart.
+                    if show {
+                        app.show_soft_input(true);
+                    }
+                }
+            }));
+        } else if state.editor != *editor {
+            self.app.run_on_java_main_thread(Box::new({
+                let app = self.app.clone();
+                move || {
+                    if let Err(err) = update_selection(&app, selection, compose_region) {
+                        warn!("Failed to report the cursor to the IME: {err:?}");
+                    }
+                }
+            }));
+        }
     }
 
     pub(crate) fn finish_dispatch(&self) {
@@ -517,22 +590,12 @@ impl ImeHandler {
 fn restart_input(app: &AndroidApp, selection: TextSpan) -> JniResult<()> {
     with_input_method_manager(app, |env, activity, view, input_method_manager| {
         // The IME may start input again later, so `updateSelection` isn't enough.
-        let editor_info = env
-            .call_method(
-                activity,
-                jni_str!("getImeEditorInfo"),
-                jni_sig!("()Landroid/view/inputmethod/EditorInfo;"),
-                &[],
-            )?
-            .l()?;
-        for (field, offset) in [
-            (jni_str!("initialSelStart"), selection.start),
-            (jni_str!("initialSelEnd"), selection.end),
-        ] {
-            env.set_field(&editor_info, field, jni_sig!("I"), JValue::Int(offset as jint))?;
-        }
+        let editor_info = env.as_cast::<GameActivity>(activity)?.get_ime_editor_info(env)?;
+        editor_info.set_initial_sel_start(env, selection.start as jint)?;
+        editor_info.set_initial_sel_end(env, selection.end as jint)?;
         input_method_manager.restart_input(env, view)
-    })
+    })?;
+    Ok(())
 }
 
 /// Tells the IME where the cursor and the text being composed are.
@@ -554,108 +617,61 @@ fn update_selection(
             compose_start,
             compose_end,
         )
-    })
+    })?;
+    Ok(())
 }
 
 /// Reads the text directly from Java, and returns whether it has unpaired surrogates.
 fn query_editor_state(app: &AndroidApp) -> JniResult<Option<(EditorState, bool)>> {
-    const BASE_INPUT_CONNECTION: &JNIStr = jni_str!("android/view/inputmethod/BaseInputConnection");
-
-    let mut state = None;
-    with_input_method_manager(app, |env, activity, view, _| {
-        let editor_info = env
-            .call_method(
-                activity,
-                jni_str!("getImeEditorInfo"),
-                jni_sig!("()Landroid/view/inputmethod/EditorInfo;"),
-                &[],
-            )?
-            .l()?;
+    let state = with_input_method_manager(app, |env, activity, view, _| {
+        let editor_info = env.as_cast::<GameActivity>(activity)?.get_ime_editor_info(env)?;
         // This always returns the same object.
-        let connection = env
-            .call_method(
-                view,
-                jni_str!("onCreateInputConnection"),
-                jni_sig!(
-                    "(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/\
-                     InputConnection;"
-                ),
-                &[JValue::Object(&editor_info)],
-            )?
-            .l()?;
-        if connection.is_null() {
-            return Ok(());
-        }
-        let editable = env
-            .call_method(
-                &connection,
-                jni_str!("getEditable"),
-                jni_sig!("()Landroid/text/Editable;"),
-                &[],
-            )?
-            .l()?;
-        let text = env
-            .call_method(&editable, jni_str!("toString"), jni_sig!("()Ljava/lang/String;"), &[])?
-            .l()?;
+        let connection = non_null!(view.on_create_input_connection(env, &editor_info)?);
+        let editable = env.cast_local::<BaseInputConnection>(connection)?.get_editable(env)?;
+
+        // Converting this to a Rust string would lose unpaired surrogates. `bind_java_type!`
+        // doesn't support `java.lang.String`.
+        let text = editable.to_java_string(env)?;
         let chars = env.call_method(&text, jni_str!("toCharArray"), jni_sig!("()[C"), &[])?.l()?;
         let chars = env.cast_local::<JCharArray>(chars)?;
         let mut units = vec![0; chars.len(env)?];
         chars.get_region(env, 0, &mut units)?;
 
-        let mut offsets = [0; 4];
-        for (offset, (class, method)) in offsets.iter_mut().zip([
-            (jni_str!("android/text/Selection"), jni_str!("getSelectionStart")),
-            (jni_str!("android/text/Selection"), jni_str!("getSelectionEnd")),
-            (BASE_INPUT_CONNECTION, jni_str!("getComposingSpanStart")),
-            (BASE_INPUT_CONNECTION, jni_str!("getComposingSpanEnd")),
-        ]) {
-            let signature = if class == BASE_INPUT_CONNECTION {
-                jni_sig!("(Landroid/text/Spannable;)I")
-            } else {
-                jni_sig!("(Ljava/lang/CharSequence;)I")
-            };
-            let args = [JValue::Object(&editable)];
-            *offset = env.call_static_method(class, method, signature, &args)?.i()?;
-        }
-        let [start, end, composing_start, composing_end] = offsets;
         let range =
             |start: jint, end: jint| Some(usize::try_from(start).ok()?..usize::try_from(end).ok()?);
-        let selection = range(start, end).unwrap_or(units.len()..units.len());
-        let composing = range(composing_start, composing_end);
-        state = Some(EditorState::from_utf16(&units, selection, composing));
-        Ok(())
+        let selection = range(
+            Selection::get_selection_start(env, &editable)?,
+            Selection::get_selection_end(env, &editable)?,
+        );
+        let composing = range(
+            BaseInputConnection::get_composing_span_start(env, &editable)?,
+            BaseInputConnection::get_composing_span_end(env, &editable)?,
+        );
+        let selection = selection.unwrap_or(units.len()..units.len());
+        Ok(Some(EditorState::from_utf16(&units, selection, composing)))
     })?;
-    Ok(state)
+    Ok(state.flatten())
 }
 
 /// Calls `f` with the activity, its focused view and the `InputMethodManager`, if there are any.
-fn with_input_method_manager(
+fn with_input_method_manager<T>(
     app: &AndroidApp,
-    f: impl FnOnce(&mut Env<'_>, &JObject<'_>, &View<'_>, &InputMethodManager<'_>) -> JniResult<()>,
-) -> JniResult<()> {
-    let vm_ptr = app.vm_as_ptr();
-    let activity_ptr: jobject = app.activity_as_ptr().cast();
-    if vm_ptr.is_null() || activity_ptr.is_null() {
-        return Ok(());
-    }
+    f: impl FnOnce(&mut Env<'_>, &Activity<'_>, &View<'_>, &InputMethodManager<'_>) -> JniResult<T>,
+) -> JniResult<Option<T>> {
+    let vm_ptr = non_null!(app.vm_as_ptr());
+    let activity_ptr: jobject = non_null!(app.activity_as_ptr()).cast();
 
     // SAFETY: `AndroidApp` provides a valid `JavaVM` pointer, which was checked to be non-null.
     let jvm = unsafe { JavaVM::from_raw(vm_ptr.cast()) };
-    jvm.attach_current_thread(|env| -> JniResult<()> {
+    jvm.attach_current_thread(|env| -> JniResult<Option<T>> {
         // SAFETY: The pointer is a global reference that stays valid until the `AndroidApp` is
         // dropped, which outlives `activity` because it is borrowed for this whole function.
         let activity = unsafe { env.as_cast_raw::<Activity>(&activity_ptr)? };
-        let view = activity.get_current_focus(env)?;
-        if view.is_null() {
-            return Ok(());
-        }
+        let view = non_null!(activity.get_current_focus(env)?);
         let name = JString::new(env, "input_method")?;
-        let service = activity.get_system_service(env, &name)?;
-        if service.is_null() {
-            return Ok(());
-        }
+        let service = non_null!(activity.get_system_service(env, &name)?);
         let input_method_manager = env.cast_local::<InputMethodManager>(service)?;
-        f(env, &activity, &view, &input_method_manager)
+        f(env, &activity, &view, &input_method_manager).map(Some)
     })
 }
 
@@ -779,12 +795,22 @@ mod tests {
 
     #[test]
     fn input_types() {
+        let with_action = |action: TextInputAction, flags: ImeOptions| {
+            ImeOptions::from_bits_retain(i32::from(action) as u32) | flags
+        };
+
         let (input_type, options) = editor_info(ImeHint::MULTILINE, ImePurpose::Normal);
-        assert_eq!(input_type.bits(), 0x20001);
-        assert_eq!(options.bits(), 0x4200_0001);
+        assert_eq!(input_type, InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_MULTI_LINE);
+        let flags = ImeOptions::IME_FLAG_NO_ENTER_ACTION | ImeOptions::IME_FLAG_NO_FULLSCREEN;
+        assert_eq!(options, with_action(TextInputAction::None, flags));
 
         let (input_type, options) = editor_info(ImeHint::NONE, ImePurpose::Pin);
-        assert_eq!(input_type.bits(), 0x12);
-        assert_eq!(options.bits(), 0x0300_0006);
+        assert_eq!(
+            input_type,
+            InputType::TYPE_CLASS_NUMBER | InputType::TYPE_NUMBER_VARIATION_PASSWORD
+        );
+        let flags =
+            ImeOptions::IME_FLAG_NO_FULLSCREEN | ImeOptions::IME_FLAG_NO_PERSONALIZED_LEARNING;
+        assert_eq!(options, with_action(TextInputAction::Done, flags));
     }
 }

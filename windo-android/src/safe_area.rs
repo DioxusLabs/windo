@@ -291,18 +291,6 @@ fn query_window_insets_legacy(
     Ok(SafeAreaInsets::from_legacy(stable, system_window, cutout_insets))
 }
 
-/// Evaluates `$expr` and returns `Ok(None)` early if the resulting pointer or JNI reference is
-/// null.
-macro_rules! non_null {
-    ($expr:expr) => {{
-        let val = $expr;
-        if val.is_null() {
-            return Ok(None);
-        }
-        val
-    }};
-}
-
 /// The distance from each edge of the window to the `SurfaceView` of a `GameActivity`.
 #[cfg(feature = "game-activity")]
 fn query_surface_margins(
