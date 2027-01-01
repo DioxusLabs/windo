@@ -26,6 +26,14 @@ cd windo-android-view/demo
 ./gradlew installDebug
 ```
 
+Or, with a `dx` that supports `android-view`
+([dioxus#6295](https://github.com/DioxusLabs/dioxus/pull/6295)), which generates its own Gradle
+project:
+
+```sh
+dx serve --android -p windo-android-view-demo
+```
+
 ## Limitations
 
 - Text input is limited to showing and hiding the soft keyboard, and key events.

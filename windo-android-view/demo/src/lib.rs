@@ -421,7 +421,7 @@ impl Canvas<'_> {
     }
 }
 
-fn main() {
+pub fn main() {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Debug)
