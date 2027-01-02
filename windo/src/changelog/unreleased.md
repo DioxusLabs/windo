@@ -75,12 +75,13 @@ changelog entry.
 - Add `ApplicationHandler::text_input()`, which lends the system the focused text document as a
   `TextInputClient` to read and edit, instead of using `WindowEvent::Ime` and
   `Window::request_ime_update()`. See the `text_input` module. On macOS, `NSTextInputClient` works
-  on the document directly, and the user's key bindings apply to it.
+  on the document directly, and the user's key bindings apply to it. On iOS `UITextInput` does, which
+  adds marked text, autocorrection and moving the caret with the space bar.
 - Add `Window::text_input_changed()`, to tell the system what changed in a text input document or
   that another document has focus, and `Window::show_keyboard()` and `Window::hide_keyboard()`, to
   control the on-screen keyboard while the document keeps focus.
 - Add `WindowEvent::KeyboardVisibilityChanged`, to learn when the on-screen keyboard is shown and
-  what part of the window it covers. No backend sends it yet.
+  what part of the window it covers. Only iOS sends it yet.
 
 ### Changed
 

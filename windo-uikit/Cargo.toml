@@ -46,6 +46,7 @@ objc2-foundation = { workspace = true, features = [
     "NSObjCRuntime",
     "NSOperation",
     "NSProcessInfo",
+    "NSRange",
     "NSString",
     "NSThread",
     "NSSet",
@@ -55,6 +56,7 @@ objc2-ui-kit = { workspace = true, features = [
     "std",
     "block2",
     "objc2-core-foundation",
+    "NSText",
     "UIApplication",
     "UIDevice",
     "UIEvent",
@@ -82,12 +84,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIWindow",
     "UIWindowScene",
 ] }
-windo-common = { workspace = true, features = [
-    "core-foundation",
-    "event-handler",
-    "foundation",
-    "text-input",
-] }
+windo-common = { workspace = true, features = ["core-foundation", "event-handler", "foundation"] }
 
 [package.metadata.docs.rs]
 all-features = true

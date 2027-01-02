@@ -17,7 +17,6 @@ use objc2_ui_kit::{
     UIViewController, UIWindow, UIWindowScene,
 };
 use tracing::{debug, debug_span, warn};
-use windo_common::text_input::WindowTextInput;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
 use windo_core::event::WindowEvent;
@@ -30,7 +29,8 @@ use windo_core::window::{
     WindowLevel, WindowType,
 };
 
-use super::app_state::{AppState, EventWrapper};
+use super::app_state::EventWrapper;
+use super::text_input::Reports;
 use super::view::WinitView;
 use super::view_controller::WinitViewController;
 use super::{app_state, monitor};
@@ -503,6 +503,10 @@ impl Inner {
     /// [objc2_ui_kit::UIKeyInput], the keyboard will be shown.
     /// <https://developer.apple.com/documentation/uikit/uiresponder/1621113-becomefirstresponder>
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
+        // The input method's state is that of the application's text input document.
+        if self.view.text_input_active() {
+            return Ok(());
+        }
         let mut current_caps = self.ime_capabilities.lock().unwrap();
         match request {
             ImeRequest::Enable(enable) => {
@@ -607,9 +611,9 @@ impl Inner {
 
 #[derive(Debug)]
 pub struct Window {
-    inner: Arc<MainThreadBound<Inner>>,
-    /// Serves `ApplicationHandler::text_input` for this window.
-    text_input: Arc<WindowTextInput>,
+    inner: MainThreadBound<Inner>,
+    /// What the application asked of the text input, until the view acts on it.
+    text_input: Reports,
 }
 
 impl Window {
@@ -715,16 +719,8 @@ impl Window {
         if inner.window.is_none() && window_attributes.visible {
             inner.present_dialog();
         }
-        let id = inner.id();
-        let inner = Arc::new(MainThreadBound::new(inner, mtm));
-        let text_input = AppState::get(mtm).text_input().register(id, {
-            let inner = Arc::downgrade(&inner);
-            move |request| match inner.upgrade() {
-                Some(inner) => inner.get_on_main(|inner| inner.request_ime_update(request)),
-                None => Err(ImeRequestError::NotSupported),
-            }
-        });
-        Ok(Window { inner, text_input })
+        let text_input = inner.view.text_input().reports().clone();
+        Ok(Window { inner: MainThreadBound::new(inner, mtm), text_input })
     }
 
     pub(crate) fn maybe_wait_on_main<R: Send>(&self, f: impl FnOnce(&Inner) -> R + Send) -> R {
@@ -949,23 +945,24 @@ impl CoreWindow for Window {
     }
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        self.text_input.request_ime_update(request)
+        self.maybe_wait_on_main(|delegate| delegate.request_ime_update(request))
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.maybe_wait_on_main(|delegate| delegate.ime_capabilities())
     }
 
+    // What is asked here is acted on after the handler callback that is running.
     fn show_keyboard(&self) {
-        self.text_input.show_keyboard();
+        self.text_input.set_keyboard(true);
     }
 
     fn hide_keyboard(&self) {
-        self.text_input.hide_keyboard();
+        self.text_input.set_keyboard(false);
     }
 
     fn text_input_changed(&self, update: TextInputUpdate) {
-        self.text_input.text_input_changed(update);
+        self.text_input.push(update);
     }
 
     fn focus_window(&self) {
