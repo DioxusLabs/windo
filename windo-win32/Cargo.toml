@@ -25,6 +25,7 @@ windo-core.workspace = true
 
 # Platform-specific
 unicode-segmentation.workspace = true
+windows = { workspace = true, features = ["Foundation", "UI_Text_Core"] }
 windows-sys = { workspace = true, features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

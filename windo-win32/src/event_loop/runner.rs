@@ -26,6 +26,7 @@ use crate::data_transfer::{
     DataTransferState, DropEffect, DropSource, SourceDataObject, drop_effect_to_dnd_action,
 };
 use crate::event_loop::{GWL_USERDATA, WindowData};
+use crate::text_input::TextInputState;
 use crate::util::get_window_long;
 
 type EventHandler = Cell<Option<&'static mut (dyn ApplicationHandler + 'static)>>;
@@ -68,8 +69,11 @@ pub(crate) struct EventLoopRunner {
     /// The in-progress drag-and-drop and clipboard transfers.
     data_transfer: DataTransferState,
 
-    /// Serves [`ApplicationHandler::text_input`].
-    pub(crate) text_input: TextInputRegistry,
+    /// Serves [`ApplicationHandler::text_input`] where the system's text input is unavailable.
+    pub(crate) ime_text_input: TextInputRegistry,
+
+    /// Serves [`ApplicationHandler::text_input`] with the system's text input.
+    text_input: TextInputState,
 
     /// All currently-open windows, for events that are not tied to a single window.
     windows: RefCell<Vec<WindowId>>,
@@ -148,7 +152,8 @@ impl EventLoopRunner {
             event_handler: Rc::new(Cell::new(None)),
             event_buffer: RefCell::new(VecDeque::new()),
             data_transfer: DataTransferState::default(),
-            text_input: TextInputRegistry::default(),
+            ime_text_input: TextInputRegistry::default(),
+            text_input: TextInputState::default(),
             windows: RefCell::new(Vec::new()),
             source_drag: Cell::new(None),
             pending_drag: RefCell::new(None),
@@ -246,6 +251,11 @@ impl EventLoopRunner {
 
     pub(crate) fn unregister_window(&self, id: WindowId) {
         self.windows.borrow_mut().retain(|window| *window != id);
+        self.text_input.remove(id);
+    }
+
+    pub(crate) fn text_input(&self) -> &TextInputState {
+        &self.text_input
     }
 
     pub(super) fn clipboard_window(&self) -> Option<WindowId> {
@@ -314,7 +324,8 @@ impl EventLoopRunner {
             // Keep extending across runs, so event times stay comparable for windows that
             // outlive a run.
             timestamp_extender: _,
-            text_input: _,
+            ime_text_input: _,
+            text_input,
         } = self;
         interrupt_msg_dispatch.set(false);
         runner_state.set(RunnerState::Uninitialized);
@@ -322,6 +333,7 @@ impl EventLoopRunner {
         exit.set(None);
         event_handler.set(None);
         data_transfer.reset();
+        text_input.suspend();
         source_drag.set(None);
         pending_drag.take();
         pending_source_drag_cleanup.set(None);
@@ -428,7 +440,7 @@ impl EventLoopRunner {
             let session = self.ime_session(&event);
             self.event_buffer.borrow_mut().push_back((event.buffer_scale_factor(), session))
         } else {
-            self.call_event_handler(|app, event_loop| event.dispatch_event(app, event_loop));
+            self.dispatch(event);
             self.dispatch_buffered_events();
         }
     }
@@ -437,7 +449,7 @@ impl EventLoopRunner {
     fn ime_session(&self, event: &Event) -> ImeSession {
         match event {
             Event::Window { window_id, event: WindowEvent::Ime(_) } => {
-                self.text_input.session(*window_id)
+                self.ime_text_input.session(*window_id)
             },
             _ => ImeSession::default(),
         }
@@ -445,6 +457,20 @@ impl EventLoopRunner {
 
     pub(crate) fn loop_destroyed(self: &Rc<Self>) {
         self.move_state_to(RunnerState::Destroyed);
+    }
+
+    fn dispatch(self: &Rc<Self>, event: Event) {
+        if let Event::Window { window_id, event: WindowEvent::Ime(_) } = event
+            && self.text_input.is_active(window_id)
+        {
+            return;
+        }
+        self.call_event_handler(|app, event_loop| {
+            if let Event::Window { window_id, event: WindowEvent::Focused(_) } = event {
+                self.text_input.focus_changed(app, window_id);
+            }
+            event.dispatch_event(app, event_loop)
+        });
     }
 
     fn call_event_handler(
@@ -458,9 +484,35 @@ impl EventLoopRunner {
             );
 
             closure(event_handler, ActiveEventLoop::from_ref(self));
+            let changes = self.text_input.poll(event_handler);
 
             assert!(self.event_handler.replace(Some(event_handler)).is_none());
+
+            self.text_input.apply(self, changes);
         });
+    }
+
+    /// Run `callback` on the handler, outside of the events that it is sent. Returns `None` if the
+    /// handler is in use.
+    pub(crate) fn with_handler<R>(
+        &self,
+        callback: impl FnOnce(&mut dyn ApplicationHandler) -> R,
+    ) -> Option<R> {
+        /// Hands the handler back, also when unwinding.
+        struct Restore<'a>(
+            &'a EventHandler,
+            Option<&'static mut (dyn ApplicationHandler + 'static)>,
+        );
+
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1.take());
+            }
+        }
+
+        let mut handler = Restore(&self.event_handler, Some(self.event_handler.take()?));
+        // A panic must not unwind into the system, so it is kept for the event loop to resume.
+        self.catch_unwind(|| Some(callback(handler.1.as_deref_mut()?))).flatten()
     }
 
     fn dispatch_buffered_events(self: &Rc<Self>) {
@@ -473,9 +525,7 @@ impl EventLoopRunner {
             match buffered_event_opt {
                 // It is for another document than the one that has focus now.
                 Some((e, session)) if self.ime_session(&e) != session => {},
-                Some((e, _)) => {
-                    self.call_event_handler(|app, event_loop| e.dispatch_event(app, event_loop))
-                },
+                Some((e, _)) => self.dispatch(e),
                 None => break,
             }
         }

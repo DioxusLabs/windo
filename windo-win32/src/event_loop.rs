@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-mod runner;
+pub(crate) mod runner;
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -419,7 +419,13 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
-        let app = &mut TextInputHandler::new(app, self.runner.text_input.clone());
+        let mut ime_app;
+        let app: &mut dyn ApplicationHandler = if self.runner.text_input().is_available() {
+            app
+        } else {
+            ime_app = TextInputHandler::new(app, self.runner.ime_text_input.clone());
+            &mut ime_app
+        };
         // SAFETY: The resetter is not leaked.
         let _app_resetter = unsafe { self.runner.set_app(app) };
 
@@ -456,7 +462,13 @@ impl EventLoopExtRunOnDemand for EventLoop {
     ) -> Result<(), EventLoopError> {
         self.runner.clear_exit();
 
-        let app = &mut TextInputHandler::new(app, self.runner.text_input.clone());
+        let mut ime_app;
+        let app: &mut dyn ApplicationHandler = if self.runner.text_input().is_available() {
+            app
+        } else {
+            ime_app = TextInputHandler::new(app, self.runner.ime_text_input.clone());
+            &mut ime_app
+        };
         // SAFETY: The resetter is not leaked.
         let _app_resetter = unsafe { self.runner.set_app(app) };
 
@@ -1593,6 +1605,11 @@ unsafe fn public_window_callback_inner(
             if unsafe { (*windowpos).flags & SWP_NOMOVE != SWP_NOMOVE } {
                 let physical_position =
                     unsafe { PhysicalPosition::new((*windowpos).x, (*windowpos).y) };
+                // The input method positions its windows in screen coordinates.
+                userdata
+                    .event_loop_runner
+                    .text_input()
+                    .window_moved(WindowId::from_raw(window as usize));
                 userdata.send_window_event(window, Moved(physical_position));
 
                 unsafe { move_modal_owner(window, userdata, (*windowpos).x, (*windowpos).y) };
