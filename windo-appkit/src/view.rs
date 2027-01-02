@@ -977,7 +977,13 @@ impl WinitView {
 
     fn queue_event(&self, event: WindowEvent) {
         let window_id = window_id(&self.window());
+        // This can be delivered later, when there may be another document.
+        let text_input = self.ivars().app_state.text_input().clone();
+        let session = text_input.session(window_id);
         self.ivars().app_state.maybe_queue_with_handler(move |app, event_loop| {
+            if matches!(event, WindowEvent::Ime(_)) && text_input.session(window_id) != session {
+                return;
+            }
             app.window_event(event_loop, window_id, event);
         });
     }

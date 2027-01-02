@@ -17,6 +17,7 @@ use crate::cursor::Cursor;
 use crate::error::RequestError;
 use crate::icon::Icon;
 use crate::monitor::{Fullscreen, MonitorHandle};
+use crate::text_input::TextInputUpdate;
 
 /// Identifier of a window. Unique for each window.
 ///
@@ -1516,6 +1517,51 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     /// By default IME is disabled, thus will return `None`.
     fn ime_capabilities(&self) -> Option<ImeCapabilities>;
 
+    /// Show the on-screen keyboard for the document that has focus.
+    ///
+    /// The keyboard is shown when a text field gets focus, which is when
+    /// [`TextInputUpdate::Reset`] is reported or the window gets focus and
+    /// [`ApplicationHandler::text_input`] has a document, and hidden when none has focus any more,
+    /// so most applications need not call this.
+    /// It is for bringing the keyboard back after [`hide_keyboard`](Self::hide_keyboard) or
+    /// after the user closed it, for example when the user taps the field: the system does not
+    /// show it again by itself. Without a focused document, and where there is no on-screen
+    /// keyboard to control, this does nothing.
+    ///
+    /// This only records the request, so it can be called at any time, from any thread and from
+    /// inside a handler callback. The system acts on it after the handler callback that is running
+    /// or, when called from elsewhere, after the next one.
+    ///
+    /// [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input
+    fn show_keyboard(&self);
+
+    /// Dismiss the on-screen keyboard while the document keeps focus and stays the target of text
+    /// input.
+    ///
+    /// The keyboard stays away until [`show_keyboard`](Self::show_keyboard) is called,
+    /// [`TextInputUpdate::Reset`] is reported, or the window gets focus again. To keep it away
+    /// from the start for another document, call this after reporting the `Reset`.
+    ///
+    /// Like `show_keyboard`, this only records the request.
+    fn hide_keyboard(&self);
+
+    /// Tell the system that the document of [`ApplicationHandler::text_input`] for this window
+    /// changed, or that there is another one or none any more ([`TextInputUpdate::Reset`]).
+    ///
+    /// Every change is to be reported, whoever made it; the system recognises its own edits. A
+    /// document usually does this by itself, through an
+    /// [`UpdateSink`](crate::text_input::UpdateSink) that ends here.
+    ///
+    /// Like [`show_keyboard`](Self::show_keyboard), this only records the update, so it can be
+    /// called while the document is borrowed.
+    ///
+    /// While there is a document, [`request_ime_update`](Self::request_ime_update) does nothing
+    /// and returns `Ok`: the system reads the state it carries (the text around the caret, the
+    /// caret's rectangle, the purpose) from the document.
+    ///
+    /// [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input
+    fn text_input_changed(&self, update: TextInputUpdate);
+
     /// Brings the window to the front and sets input focus. Has no effect if the window is
     /// already in focus, minimized, or not visible.
     ///
@@ -1861,6 +1907,31 @@ pub enum UserAttentionType {
     /// - **Windows:** Flashes the taskbar button until the application is in focus.
     #[default]
     Informational,
+}
+
+/// The state of the on-screen keyboard of a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct KeyboardState {
+    /// Whether the keyboard is on screen.
+    pub visible: bool,
+    /// The position and size of the part of the window that the keyboard covers, in the window's
+    /// surface coordinates.
+    ///
+    /// `None` while [`visible`](Self::visible) means that the keyboard is shown but there is no
+    /// such part: it is outside the window, or it is a floating (undocked) keyboard, such as the
+    /// floating keyboard of an iPad, which the user can move and whose position the platform does
+    /// not report. A floating keyboard is not told apart from a docked one in any other way.
+    pub occluded: Option<(PhysicalPosition<f64>, PhysicalSize<f64>)>,
+}
+
+impl KeyboardState {
+    pub const fn new(
+        visible: bool,
+        occluded: Option<(PhysicalPosition<f64>, PhysicalSize<f64>)>,
+    ) -> Self {
+        Self { visible, occluded }
+    }
 }
 
 bitflags::bitflags! {

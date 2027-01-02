@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
+use windo_common::text_input::ImeSession;
 
 use self::callbacks::*;
 use self::context::ImeContext;
@@ -32,8 +33,8 @@ pub enum ImeEvent {
 
 pub type ImeReceiver = Receiver<ImeRequest>;
 pub type ImeSender = Sender<ImeRequest>;
-pub type ImeEventReceiver = Receiver<(ffi::Window, ImeEvent)>;
-pub type ImeEventSender = Sender<(ffi::Window, ImeEvent)>;
+pub type ImeEventReceiver = Receiver<(ffi::Window, ImeSession, ImeEvent)>;
+pub type ImeEventSender = Sender<(ffi::Window, ImeSession, ImeEvent)>;
 
 /// Request to control XIM handler from the window.
 pub enum ImeRequest {
@@ -42,6 +43,9 @@ pub enum ImeRequest {
 
     /// Allow IME input for the given `window_id`.
     Allow(ffi::Window, bool),
+
+    /// Drop what is being composed for the given `window_id`.
+    Reset(ffi::Window),
 }
 
 #[derive(Debug)]
@@ -121,6 +125,7 @@ impl Ime {
         &mut self,
         window: ffi::Window,
         with_ime: bool,
+        session: ImeSession,
     ) -> Result<bool, ImeContextCreationError> {
         let context = if self.is_destroyed() {
             // Create empty entry in map, so that when IME is rebuilt, this window has a context.
@@ -136,11 +141,15 @@ impl Ime {
                     None,
                     self.inner.event_sender.clone(),
                     with_ime,
+                    session,
                 )?
             };
 
             let event = if context.is_allowed() { ImeEvent::Enabled } else { ImeEvent::Disabled };
-            self.inner.event_sender.send((window, event)).expect("Failed to send enabled event");
+            self.inner
+                .event_sender
+                .send((window, session, event))
+                .expect("Failed to send enabled event");
 
             Some(context)
         };
@@ -202,7 +211,11 @@ impl Ime {
         }
     }
 
-    pub fn set_ime_allowed(&mut self, window: ffi::Window, allowed: bool) {
+    pub fn set_ime_allowed(&mut self, window: ffi::Window, allowed: bool, session: ImeSession) {
+        // Also without an input method: its contexts are made again from these once it is back.
+        if let Some(Some(context)) = self.inner.contexts.get(&window) {
+            context.set_session(session);
+        }
         if self.is_destroyed() {
             return;
         }
@@ -217,7 +230,23 @@ impl Ime {
         let _ = self.remove_context(window);
 
         // Create new context supporting IME input.
-        let _ = self.create_context(window, allowed);
+        let _ = self.create_context(window, allowed, session);
+    }
+
+    /// Drop what is being composed, and start `session`.
+    pub fn reset(&mut self, window: ffi::Window, session: ImeSession) {
+        if let Some(Some(context)) = self.inner.contexts.get(&window) {
+            if !self.is_destroyed() {
+                context.reset(&self.xconn);
+            }
+            context.set_session(session);
+        }
+    }
+
+    /// The session that the window's input context is in, which events that it sends are from.
+    pub fn session(&self, window: ffi::Window) -> ImeSession {
+        let context = self.inner.contexts.get(&window).and_then(Option::as_ref);
+        context.map_or_else(ImeSession::default, ImeContext::session)
     }
 
     pub fn is_ime_allowed(&self, window: ffi::Window) -> bool {

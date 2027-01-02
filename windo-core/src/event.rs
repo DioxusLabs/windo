@@ -17,7 +17,7 @@ use crate::event_loop::{AsyncRequestSerial, DndAction};
 use crate::keyboard::{self, ModifiersKeyState, ModifiersKeys, ModifiersState};
 #[cfg(doc)]
 use crate::window::Window;
-use crate::window::{ActivationToken, SafeAreaRegions, Theme};
+use crate::window::{ActivationToken, KeyboardState, SafeAreaRegions, Theme};
 
 /// Describes the reason the event loop is resuming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -275,6 +275,25 @@ pub enum WindowEvent {
     ///
     /// - **iOS / Android / Web / Orbital:** Unsupported.
     Ime(Ime),
+
+    /// The on-screen keyboard of the window appeared or went away, whether the application or
+    /// the user caused it, or what it covers changed: on rotation, or when the keyboard grows a
+    /// suggestion bar or is undocked.
+    ///
+    /// To lay out around the keyboard, use [`Window::safe_area`] with
+    /// [`SafeAreaRegions::KEYBOARD`], which also has the insets while the keyboard moves. This is
+    /// for what follows from the keyboard itself, such as dropping focus when the user closes it
+    /// or scrolling the caret into view. An application that scrolls its document out from under
+    /// the keyboard reports that as [`TextInputUpdate::LayoutChanged`], as for any other scroll.
+    ///
+    /// ## Platform-specific
+    ///
+    /// No backend sends this yet.
+    ///
+    /// [`SafeAreaRegions::KEYBOARD`]: crate::window::SafeAreaRegions::KEYBOARD
+    /// [`TextInputUpdate::LayoutChanged`]: crate::text_input::TextInputUpdate::LayoutChanged
+    /// [`Window::safe_area`]: crate::window::Window::safe_area
+    KeyboardVisibilityChanged(KeyboardState),
 
     /// The pointer has moved on the window.
     ///
@@ -659,6 +678,7 @@ impl WindowEvent {
             | WindowEvent::OutgoingDragCanceled { .. }
             | WindowEvent::Focused(_)
             | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::KeyboardVisibilityChanged(_)
             | WindowEvent::Ime(_)
             | WindowEvent::ScaleFactorChanged { .. }
             | WindowEvent::ThemeChanged(_)

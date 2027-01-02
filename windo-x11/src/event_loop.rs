@@ -16,6 +16,7 @@ use calloop::ping::Ping;
 use calloop::{EventLoop as Loop, Readiness};
 use libc::{LC_CTYPE, setlocale};
 use tracing::warn;
+use windo_common::text_input::{TextInputHandler, TextInputRegistry};
 use windo_common::xkb::Context;
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
@@ -188,6 +189,7 @@ pub struct ActiveEventLoop {
     exit: Cell<Option<i32>>,
     pub(crate) root: xproto::Window,
     pub(crate) ime: Option<RefCell<Ime>>,
+    pub(crate) text_input: TextInputRegistry,
     pub(crate) windows: RefCell<HashMap<WindowId, Weak<UnownedWindow>>>,
     pub(crate) redraw_sender: WakeSender<WindowId>,
     pub(crate) activation_sender: WakeSender<ActivationItem>,
@@ -375,6 +377,7 @@ impl EventLoop {
 
         let window_target = ActiveEventLoop {
             ime,
+            text_input: Default::default(),
             data_transfer_state,
             root,
             control_flow: Cell::new(ControlFlow::default()),
@@ -692,6 +695,8 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
+        let app = &mut TextInputHandler::new(app, self.event_processor.target.text_input.clone());
+
         if !self.loop_running {
             self.loop_running = true;
 

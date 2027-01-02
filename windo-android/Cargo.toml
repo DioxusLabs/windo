@@ -20,6 +20,7 @@ rwh_06.workspace = true
 serde = { workspace = true, optional = true }
 smol_str.workspace = true
 tracing.workspace = true
+windo-common = { workspace = true, features = ["text-input"] }
 windo-core.workspace = true
 
 # Platform-specific

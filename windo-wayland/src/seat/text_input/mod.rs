@@ -10,7 +10,7 @@ use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::
     ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3,
 };
 use tracing::warn;
-use windo_core::event::{Ime, WindowEvent};
+use windo_core::event::Ime;
 use windo_core::window::{
     ImeCapabilities, ImeHint, ImePurpose, ImeRequestData, ImeSurroundingText,
 };
@@ -66,6 +66,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
         match event {
             TextInputEvent::Enter { surface } => {
                 let window_id = crate::make_wid(&surface);
+                let session = state.text_input.session(window_id);
                 text_input_data.surface = Some(surface);
 
                 let mut window = match windows.get(&window_id) {
@@ -77,7 +78,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                     text_input.set_state(Some(text_input_state), true);
                     // The input method doesn't have to reply anything, so a synthetic event
                     // carrying an empty state notifies the application about its presence.
-                    state.events_sink.push_window_event(WindowEvent::Ime(Ime::Enabled), window_id);
+                    state.events_sink.push_ime_event(Ime::Enabled, window_id, session);
                 }
 
                 window.text_input_entered(text_input);
@@ -91,6 +92,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                 text_input.commit();
 
                 let window_id = crate::make_wid(&surface);
+                let session = state.text_input.session(window_id);
 
                 // XXX this check is essential, because `leave` could have a
                 // reference to nil surface...
@@ -101,7 +103,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 window.text_input_left(text_input);
 
-                state.events_sink.push_window_event(WindowEvent::Ime(Ime::Disabled), window_id);
+                state.events_sink.push_ime_event(Ime::Disabled, window_id, session);
             },
             TextInputEvent::PreeditString { text, cursor_begin, cursor_end } => {
                 let text = text.unwrap_or_default();
@@ -129,11 +131,16 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                     Some(surface) => crate::make_wid(surface),
                     None => return,
                 };
+                let session = state.text_input.session(window_id);
 
                 // Just in case some IME sends an event for the disabled window.
                 if let Some(window) = windows.get(&window_id)
                     && window.lock().unwrap().text_input_state().is_none()
                 {
+                    // Nor keep them for the document that it is enabled for next.
+                    text_input_data.pending_delete = None;
+                    text_input_data.pending_commit = None;
+                    text_input_data.pending_preedit = None;
                     return;
                 };
 
@@ -152,28 +159,25 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                 if let Some(DeleteSurroundingText { before, after }) =
                     text_input_data.pending_delete.take()
                 {
-                    state.events_sink.push_window_event(
-                        WindowEvent::Ime(Ime::DeleteSurrounding {
-                            before_bytes: before,
-                            after_bytes: after,
-                        }),
+                    state.events_sink.push_ime_event(
+                        Ime::DeleteSurrounding { before_bytes: before, after_bytes: after },
                         window_id,
+                        session,
                     );
                 }
 
                 // Send `Commit`.
                 if let Some(text) = text_input_data.pending_commit.take() {
                     text_input_data.last_preedit_empty = true;
-                    state
-                        .events_sink
-                        .push_window_event(WindowEvent::Ime(Ime::Commit(text)), window_id);
+                    state.events_sink.push_ime_event(Ime::Commit(text), window_id, session);
                 } else if text_input_data.pending_preedit.is_none()
                     && !text_input_data.last_preedit_empty
                 {
                     text_input_data.last_preedit_empty = true;
-                    state.events_sink.push_window_event(
-                        WindowEvent::Ime(Ime::Preedit(String::new(), None)),
+                    state.events_sink.push_ime_event(
+                        Ime::Preedit(String::new(), None),
                         window_id,
+                        session,
                     );
                 }
 
@@ -183,9 +187,10 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                         preedit.cursor_begin.map(|b| (b, preedit.cursor_end.unwrap_or(b)));
 
                     text_input_data.last_preedit_empty = false;
-                    state.events_sink.push_window_event(
-                        WindowEvent::Ime(Ime::Preedit(preedit.text, cursor_range)),
+                    state.events_sink.push_ime_event(
+                        Ime::Preedit(preedit.text, cursor_range),
                         window_id,
+                        session,
                     );
                 }
             },

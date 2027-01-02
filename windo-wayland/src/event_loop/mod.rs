@@ -17,6 +17,7 @@ use rustix::pipe::{self, PipeFlags};
 use sctk::reexports::calloop_wayland_source::WaylandSource;
 use sctk::reexports::client::{Connection, QueueHandle, globals};
 use tracing::warn;
+use windo_common::text_input::{ImeSession, TextInputHandler, TextInputRegistry};
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
 use windo_core::data_transfer::{DataTransfer, DataTransferId, DataTransferSend, TransferType};
@@ -24,7 +25,7 @@ use windo_core::error::{
     CreateWindowError, CustomCursorError, EventLoopError, FetchError, OsError, TransferError,
     UnknownTransfer,
 };
-use windo_core::event::{DeviceEvent, StartCause, SurfaceSizeWriter, WindowEvent};
+use windo_core::event::{DeviceEvent, Ime, StartCause, SurfaceSizeWriter, WindowEvent};
 use windo_core::event_loop::never_return::EventLoopExtNeverReturn;
 use windo_core::event_loop::primary_selection::PrimarySelectionExt;
 use windo_core::event_loop::pump_events::{EventLoopExtPumpEvents, PumpStatus};
@@ -55,8 +56,9 @@ type WaylandDispatcher = calloop::Dispatcher<'static, WaylandSource<WinitState>,
 
 #[derive(Debug)]
 pub(crate) enum Event {
-    WindowEvent { window_id: WindowId, event: WindowEvent },
-    DeviceEvent { event: DeviceEvent },
+    Window { window_id: WindowId, event: WindowEvent },
+    Ime { window_id: WindowId, ime: Ime, session: ImeSession },
+    Device { event: DeviceEvent },
 }
 
 /// The Wayland event loop.
@@ -157,6 +159,7 @@ impl EventLoop {
             event_loop_awakener,
             event_loop_proxy: EventLoopProxy::new(ping).into(),
             queue_handle,
+            text_input: winit_state.text_input.clone(),
             control_flow: Cell::new(ControlFlow::default()),
             exit: Cell::new(None),
             state: RefCell::new(winit_state),
@@ -364,18 +367,7 @@ impl EventLoop {
             buffer_sink.append(&mut state.window_events_sink.lock().unwrap());
         });
         for event in buffer_sink.drain() {
-            match event {
-                Event::WindowEvent { window_id, event } => {
-                    // Never send events for a window the event loop no longer manages: it
-                    // already got `Destroyed`, or its creation failed.
-                    if self.with_state(|state| state.windows.get_mut().contains_key(&window_id)) {
-                        app.window_event(&self.active_event_loop, window_id, event)
-                    }
-                },
-                Event::DeviceEvent { event } => {
-                    app.device_event(&self.active_event_loop, None, event)
-                },
-            }
+            self.deliver(event, app);
         }
 
         // Handle non-synthetic events.
@@ -383,18 +375,7 @@ impl EventLoop {
             buffer_sink.append(&mut state.events_sink);
         });
         for event in buffer_sink.drain() {
-            match event {
-                Event::WindowEvent { window_id, event } => {
-                    // Never send events for a window the event loop no longer manages: it
-                    // already got `Destroyed`, or its creation failed.
-                    if self.with_state(|state| state.windows.get_mut().contains_key(&window_id)) {
-                        app.window_event(&self.active_event_loop, window_id, event)
-                    }
-                },
-                Event::DeviceEvent { event } => {
-                    app.device_event(&self.active_event_loop, None, event)
-                },
-            }
+            self.deliver(event, app);
         }
 
         // Data transfer per iteration bookkeeping
@@ -493,6 +474,27 @@ impl EventLoop {
     #[inline]
     pub fn window_target(&self) -> &dyn RootActiveEventLoop {
         &self.active_event_loop
+    }
+
+    fn deliver(&mut self, event: Event, app: &mut dyn ApplicationHandler) {
+        let (window_id, event) = match event {
+            Event::Window { window_id, event } => (window_id, event),
+            Event::Ime { window_id, ime, session } => {
+                // It is for another document than the one that has focus now.
+                if self.active_event_loop.text_input.session(window_id) != session {
+                    return;
+                }
+                (window_id, WindowEvent::Ime(ime))
+            },
+            Event::Device { event } => {
+                return app.device_event(&self.active_event_loop, None, event);
+            },
+        };
+        // Never send events for a window the event loop no longer manages: it already got
+        // `Destroyed`, or its creation failed.
+        if self.with_state(|state| state.windows.get_mut().contains_key(&window_id)) {
+            app.window_event(&self.active_event_loop, window_id, event)
+        }
     }
 
     fn with_state<'a, U: 'a, F: FnOnce(&'a mut WinitState) -> U>(&'a mut self, callback: F) -> U {
@@ -606,6 +608,8 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
+        let app = &mut TextInputHandler::new(app, self.active_event_loop.text_input.clone());
+
         if !self.loop_running {
             self.loop_running = true;
 
@@ -696,6 +700,9 @@ pub struct ActiveEventLoop {
 
     /// The main queue used by the event loop.
     pub queue_handle: QueueHandle<WinitState>,
+
+    /// Serves [`ApplicationHandler::text_input`].
+    pub(crate) text_input: TextInputRegistry,
 
     /// The application's latest control_flow state
     pub(crate) control_flow: Cell<ControlFlow>,

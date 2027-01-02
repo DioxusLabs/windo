@@ -18,6 +18,7 @@ use rwh_06::HasDisplayHandle;
 use tracing::debug_span;
 use windo_common::core_foundation::{MainRunLoop, MainRunLoopObserver, tracing_observers};
 use windo_common::foundation::create_observer;
+use windo_common::text_input::TextInputHandler;
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::{CustomCursor as CoreCustomCursor, CustomCursorSource};
 use windo_core::data_transfer::{
@@ -599,6 +600,7 @@ impl EventLoopExtRunOnDemand for EventLoop {
         app: &mut dyn ApplicationHandler,
     ) -> Result<(), EventLoopError> {
         self.app_state.clear_exit();
+        let app = &mut TextInputHandler::new(app, self.app_state.text_input().clone());
         self.app_state.set_event_handler(app, || {
             autoreleasepool(|_| {
                 // clear / normalize pump_events state
@@ -630,6 +632,7 @@ impl EventLoopExtPumpEvents for EventLoop {
         timeout: Option<Duration>,
         app: &mut dyn ApplicationHandler,
     ) -> PumpStatus {
+        let app = &mut TextInputHandler::new(app, self.app_state.text_input().clone());
         self.app_state.set_event_handler(app, || {
             autoreleasepool(|_| {
                 // As a special case, if the application hasn't been launched yet then we at least

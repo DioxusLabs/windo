@@ -6,6 +6,7 @@ use sctk::shell::xdg::window::WindowDecorations;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
     Theme, UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
@@ -88,6 +89,12 @@ impl Dialog {
 
         Ok(Box::new(Self {
             common: WindowCommon {
+                text_input: WindowCommon::register_text_input(
+                    event_loop_window_target,
+                    &window_events_sink,
+                    window_id,
+                    &dialog_state,
+                ),
                 state: dialog_state,
                 window_id,
                 display: event_loop_window_target.handle.connection.display().clone(),
@@ -96,7 +103,6 @@ impl Dialog {
                     window_requests,
                     monitors,
                     event_loop_awakener,
-                    window_events_sink,
                     xdg_activation,
                     attention_requested: Arc::new(AtomicBool::new(false)),
                     compositor: state.compositor_state.clone(),
@@ -279,6 +285,18 @@ impl CoreWindow for Dialog {
     #[inline]
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.common.ime_capabilities()
+    }
+
+    fn show_keyboard(&self) {
+        self.common.text_input.show_keyboard();
+    }
+
+    fn hide_keyboard(&self) {
+        self.common.text_input.hide_keyboard();
+    }
+
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.common.text_input.text_input_changed(update);
     }
 
     fn focus_window(&self) {

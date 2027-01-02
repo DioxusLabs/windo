@@ -2,6 +2,7 @@
 
 use crate::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use crate::event_loop::ActiveEventLoop;
+use crate::text_input::TextInputClient;
 use crate::window::WindowId;
 
 pub mod macos;
@@ -348,6 +349,76 @@ pub trait ApplicationHandler {
         let _ = event_loop;
     }
 
+    /// Call `f` with the document that has keyboard focus in the window. If no text field has
+    /// focus, don't call it.
+    ///
+    /// `f` is to be called at most once. The document only has to exist for that long, so it can
+    /// be put together here from the parts it needs.
+    ///
+    /// Text input is on for as long as there is a document: the input method is enabled and, where
+    /// there is one, the on-screen keyboard is shown.
+    ///
+    /// The system reads and edits the document on the event loop's thread. It learns of changes
+    /// through [`Window::text_input_changed`], and does not otherwise look. In particular, report
+    /// [`TextInputUpdate::Reset`] whenever this starts to answer with a different document,
+    /// including when focus moves to the first text field and when it leaves the last one. Until
+    /// then text input does not turn on or off. There is no need to report it for a new window or
+    /// from [`WindowEvent::Focused`]: the system looks again after those by itself.
+    ///
+    /// Report it in the same callback in which the answer changes. What the input method asked for
+    /// before that is dropped, and what it asks for afterwards is for the new document. An
+    /// application that moves focus away from a document that has a composition ends that first,
+    /// with [`finish_composition`] or [`cancel_composition`]: the input method no longer can. When
+    /// the window gains or loses focus, the system finishes it before it sends the event.
+    ///
+    /// While there is a document, [`WindowEvent::Ime`] is not sent for the window. See
+    /// [`text_input`](crate::text_input) for an overview and for what each platform supports.
+    ///
+    /// Geometry the document reports must be in the window's surface coordinates, in physical
+    /// pixels.
+    ///
+    /// ```
+    /// # use windo_core::application::ApplicationHandler;
+    /// # use windo_core::event::WindowEvent;
+    /// # use windo_core::event_loop::ActiveEventLoop;
+    /// # use windo_core::text_input::TextInputClient;
+    /// # use windo_core::text_input::text_input_client::SimpleDocument;
+    /// # use windo_core::window::WindowId;
+    /// struct App {
+    ///     focused: Option<SimpleDocument>,
+    /// }
+    ///
+    /// impl ApplicationHandler for App {
+    /// #   fn can_create_surfaces(&mut self, _: &dyn ActiveEventLoop) {}
+    /// #   fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    ///     fn text_input(
+    ///         &mut self,
+    ///         _window_id: WindowId,
+    ///         f: &mut dyn FnMut(&mut dyn TextInputClient),
+    ///     ) {
+    ///         if let Some(document) = &mut self.focused {
+    ///             f(document);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// ## Calls from inside a callback
+    ///
+    /// The system can call into the document while the application is in one of its other
+    /// callbacks, for instance when that runs a modal dialog or a drag. The document is out of
+    /// reach then. Backends apply such edits once the callback has returned, unless there is
+    /// another document by then, or the edit is of a given range and the text has changed; to
+    /// questions they answer as if there were no document.
+    ///
+    /// [`cancel_composition`]: crate::text_input::text_input_client::TextInputClientExt::cancel_composition
+    /// [`finish_composition`]: crate::text_input::text_input_client::TextInputClientExt::finish_composition
+    /// [`TextInputUpdate::Reset`]: crate::text_input::TextInputUpdate::Reset
+    /// [`Window::text_input_changed`]: crate::window::Window::text_input_changed
+    fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
+        let _ = (window_id, f);
+    }
+
     /// The macOS-specific handler.
     ///
     /// The return value from this should not change at runtime.
@@ -420,6 +491,11 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for &mut A {
     }
 
     #[inline]
+    fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
+        (**self).text_input(window_id, f)
+    }
+
+    #[inline]
     fn macos_handler(&mut self) -> Option<&mut dyn macos::ApplicationHandlerExtMacOS> {
         (**self).macos_handler()
     }
@@ -485,6 +561,11 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for Box<A> {
     #[inline]
     fn memory_warning(&mut self, event_loop: &dyn ActiveEventLoop) {
         (**self).memory_warning(event_loop);
+    }
+
+    #[inline]
+    fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
+        (**self).text_input(window_id, f)
     }
 
     #[inline]

@@ -10,6 +10,7 @@ use std::{cmp, env};
 
 use dpi::{PhysicalInsets, PhysicalPosition, PhysicalSize, Position, Size};
 use tracing::{debug, info, warn};
+use windo_common::text_input::WindowTextInput;
 use windo_core::application::ApplicationHandler;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
@@ -19,6 +20,7 @@ use windo_core::icon::RgbaIcon;
 use windo_core::monitor::{
     Fullscreen, MonitorHandle as CoreMonitorHandle, MonitorHandleProvider, VideoMode,
 };
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest as CoreImeRequest, ImeRequestError,
     ResizeDirection, SafeAreaRegions, Theme, UserAttentionType, Window as CoreWindow,
@@ -51,7 +53,7 @@ use crate::xdisplay::XConnection;
 use crate::{WindowAttributesX11, WindowType, ffi};
 
 #[derive(Debug)]
-pub struct Window(Arc<UnownedWindow>);
+pub struct Window(Arc<UnownedWindow>, Arc<WindowTextInput>);
 
 impl Deref for Window {
     type Target = UnownedWindow;
@@ -72,7 +74,25 @@ impl Window {
             WindowType::Window => {
                 let window = Arc::new(UnownedWindow::new(event_loop, attribs)?);
                 event_loop.windows.borrow_mut().insert(window.id(), Arc::downgrade(&window));
-                Ok(Window(window))
+                let text_input = event_loop.text_input.register_with_reset(
+                    window.id(),
+                    {
+                        let window = Arc::downgrade(&window);
+                        move |request| match window.upgrade() {
+                            Some(window) => window.request_ime_update(request),
+                            None => Err(ImeRequestError::NotSupported),
+                        }
+                    },
+                    {
+                        let window = Arc::downgrade(&window);
+                        move || {
+                            if let Some(window) = window.upgrade() {
+                                window.reset_ime();
+                            }
+                        }
+                    },
+                );
+                Ok(Window(window, text_input))
             },
             WindowType::Popup => Err(CreateWindowError::PopupNotSupported),
             WindowType::Dialog => Err(CreateWindowError::DialogNotSupported),
@@ -231,11 +251,23 @@ impl CoreWindow for Window {
     }
 
     fn request_ime_update(&self, action: CoreImeRequest) -> Result<(), ImeRequestError> {
-        self.0.request_ime_update(action)
+        self.1.request_ime_update(action)
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.0.ime_capabilities()
+    }
+
+    fn show_keyboard(&self) {
+        self.1.show_keyboard();
+    }
+
+    fn hide_keyboard(&self) {
+        self.1.hide_keyboard();
+    }
+
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.1.text_input_changed(update);
     }
 
     fn focus_window(&self) {
@@ -882,7 +914,7 @@ impl UnownedWindow {
             // Try to create input context for the window.
             if let Some(ime) = event_loop.ime.as_ref() {
                 ime.borrow_mut()
-                    .create_context(window.xwindow as ffi::Window, false)
+                    .create_context(window.xwindow as ffi::Window, false, Default::default())
                     .map_err(|err| os_error!(err))?;
             }
 
@@ -2093,6 +2125,11 @@ impl UnownedWindow {
             .lock()
             .unwrap()
             .send(ImeRequest::Allow(self.xwindow as ffi::Window, allowed));
+    }
+
+    fn reset_ime(&self) {
+        let request = ImeRequest::Reset(self.xwindow as ffi::Window);
+        let _ = self.ime_sender.lock().unwrap().send(request);
     }
 
     #[inline]

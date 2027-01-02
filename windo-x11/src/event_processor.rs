@@ -103,13 +103,18 @@ impl EventProcessor {
                     ime.send_xim_area(window_id, x, y, w, h);
                 },
                 ImeRequest::Allow(window_id, allowed) => {
-                    ime.set_ime_allowed(window_id, allowed);
+                    let session = self.target.text_input.session(mkwid(window_id as _));
+                    ime.set_ime_allowed(window_id, allowed, session);
+                },
+                ImeRequest::Reset(window_id) => {
+                    let session = self.target.text_input.session(mkwid(window_id as _));
+                    ime.reset(window_id, session);
                 },
             }
         }
 
         // Drain IME events.
-        while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
+        while let Ok((window, session, event)) = self.ime_event_receiver.try_recv() {
             let window_id = mkwid(window as xproto::Window);
             let event = match event {
                 ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
@@ -117,7 +122,9 @@ impl EventProcessor {
                     self.is_composing = true;
                     WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
                 },
-                ImeEvent::Update(text, position) if self.is_composing => {
+                // Not guarded by `is_composing`: some input method servers (Fcitx5) draw the
+                // preedit without a preedit start callback first.
+                ImeEvent::Update(text, position) => {
                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
                 },
                 ImeEvent::End => {
@@ -129,10 +136,12 @@ impl EventProcessor {
                     self.is_composing = false;
                     WindowEvent::Ime(Ime::Disabled)
                 },
-                _ => continue,
             };
 
-            app.window_event(&self.target, window_id, event);
+            // Otherwise it is for another document than the one that has focus now.
+            if self.target.text_input.session(window_id) == session {
+                app.window_event(&self.target, window_id, event);
+            }
         }
     }
 
@@ -1186,9 +1195,10 @@ impl EventProcessor {
             return;
         }
 
-        if let Some(ic) =
-            self.target.ime.as_ref().and_then(|ime| ime.borrow().get_context(window as XWindow))
-        {
+        if let Some((ic, session)) = self.target.ime.as_ref().and_then(|ime| {
+            let ime = ime.borrow();
+            Some((ime.get_context(window as XWindow)?, ime.session(window as XWindow)))
+        }) {
             let written = self.target.xconn.lookup_utf8(ic, xev);
             let event = match composing_key_action(written) {
                 ComposingKeyAction::Commit(text) => WindowEvent::Ime(Ime::Commit(text)),
@@ -1200,7 +1210,9 @@ impl EventProcessor {
             };
 
             self.is_composing = false;
-            app.window_event(&self.target, window_id, event);
+            if self.target.text_input.session(window_id) == session {
+                app.window_event(&self.target, window_id, event);
+            }
         }
     }
 

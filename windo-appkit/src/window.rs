@@ -4,15 +4,17 @@ use std::sync::Arc;
 
 use dispatch2::MainThreadBound;
 use dpi::{Position, Size};
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::{Retained, Weak, autoreleasepool};
 use objc2::{MainThreadMarker, Message, define_class};
 use objc2_app_kit::{NSPanel, NSResponder, NSWindow};
 use objc2_foundation::NSObject;
 use tracing::trace_span;
+use windo_common::text_input::WindowTextInput;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, RequestError};
 use windo_core::icon::Icon;
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     ImeCapabilities, ImeRequest, ImeRequestError, SafeAreaRegions, Theme, UserAttentionType,
     Window as CoreWindow, WindowAttributes, WindowButtons, WindowId, WindowLevel, WindowPositioner,
@@ -27,6 +29,8 @@ pub(crate) struct Window {
     window: MainThreadBound<Retained<NSWindow>>,
     /// The window only keeps a weak reference to this, so we must keep it around here.
     delegate: MainThreadBound<Retained<WindowDelegate>>,
+    /// Serves `ApplicationHandler::text_input` for this window.
+    text_input: Arc<WindowTextInput>,
 }
 
 impl Window {
@@ -38,7 +42,17 @@ impl Window {
         let delegate =
             autoreleasepool(|_| WindowDelegate::new(&window_target.app_state, attributes, mtm))?;
         window_target.app_state.register_window(&delegate, mtm);
+        let text_input = window_target.app_state.text_input().register(delegate.id(), {
+            let delegate = MainThreadBound::new(Weak::from_retained(&delegate), mtm);
+            move |request| {
+                delegate.get_on_main(|delegate| match delegate.load() {
+                    Some(delegate) => delegate.request_ime_update(request),
+                    None => Err(ImeRequestError::NotSupported),
+                })
+            }
+        });
         let window = Window {
+            text_input,
             window: MainThreadBound::new(delegate.window().retain(), mtm),
             delegate: MainThreadBound::new(delegate, mtm),
         };
@@ -259,11 +273,23 @@ impl CoreWindow for Window {
     }
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        self.maybe_wait_on_main(|delegate| delegate.request_ime_update(request))
+        self.text_input.request_ime_update(request)
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.maybe_wait_on_main(|delegate| delegate.ime_capabilities())
+    }
+
+    fn show_keyboard(&self) {
+        self.text_input.show_keyboard();
+    }
+
+    fn hide_keyboard(&self) {
+        self.text_input.hide_keyboard();
+    }
+
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.text_input.text_input_changed(update);
     }
 
     fn focus_window(&self) {

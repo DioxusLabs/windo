@@ -17,18 +17,20 @@ use objc2_ui_kit::{
     UIViewController, UIWindow, UIWindowScene,
 };
 use tracing::{debug, debug_span, warn};
+use windo_common::text_input::WindowTextInput;
 use windo_core::cursor::Cursor;
 use windo_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
 use windo_core::event::WindowEvent;
 use windo_core::icon::Icon;
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
     Theme, UserAttentionType, Window as CoreWindow, WindowAttributes, WindowButtons, WindowId,
     WindowLevel, WindowType,
 };
 
-use super::app_state::EventWrapper;
+use super::app_state::{AppState, EventWrapper};
 use super::view::WinitView;
 use super::view_controller::WinitViewController;
 use super::{app_state, monitor};
@@ -605,7 +607,9 @@ impl Inner {
 
 #[derive(Debug)]
 pub struct Window {
-    inner: MainThreadBound<Inner>,
+    inner: Arc<MainThreadBound<Inner>>,
+    /// Serves `ApplicationHandler::text_input` for this window.
+    text_input: Arc<WindowTextInput>,
 }
 
 impl Window {
@@ -711,7 +715,16 @@ impl Window {
         if inner.window.is_none() && window_attributes.visible {
             inner.present_dialog();
         }
-        Ok(Window { inner: MainThreadBound::new(inner, mtm) })
+        let id = inner.id();
+        let inner = Arc::new(MainThreadBound::new(inner, mtm));
+        let text_input = AppState::get(mtm).text_input().register(id, {
+            let inner = Arc::downgrade(&inner);
+            move |request| match inner.upgrade() {
+                Some(inner) => inner.get_on_main(|inner| inner.request_ime_update(request)),
+                None => Err(ImeRequestError::NotSupported),
+            }
+        });
+        Ok(Window { inner, text_input })
     }
 
     pub(crate) fn maybe_wait_on_main<R: Send>(&self, f: impl FnOnce(&Inner) -> R + Send) -> R {
@@ -936,11 +949,23 @@ impl CoreWindow for Window {
     }
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        self.maybe_wait_on_main(|delegate| delegate.request_ime_update(request))
+        self.text_input.request_ime_update(request)
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.maybe_wait_on_main(|delegate| delegate.ime_capabilities())
+    }
+
+    fn show_keyboard(&self) {
+        self.text_input.show_keyboard();
+    }
+
+    fn hide_keyboard(&self) {
+        self.text_input.hide_keyboard();
+    }
+
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.text_input.text_input_changed(update);
     }
 
     fn focus_window(&self) {
