@@ -14,9 +14,10 @@
 //! document keeps focus with [`Window::hide_keyboard`] and [`Window::show_keyboard`], and is told
 //! of it with [`WindowEvent::KeyboardVisibilityChanged`].
 //!
-//! On macOS the system reads and edits the document directly. The other backends with an input
-//! method interface translate between the two models. The translation is also available as plain
-//! functions ([`apply_ime_event`], [`ime_request_data`], [`action_for_key`], [`apply_key_event`]).
+//! On macOS the system reads and edits the document directly. On Wayland each change of the input
+//! method is applied to it as one edit. The other backends with an input method interface translate
+//! between the two models. The translation is also available as plain functions
+//! ([`apply_ime_event`], [`ime_request_data`], [`action_for_key`], [`apply_key_event`]).
 //!
 //! ## Platform-specific
 //!
@@ -29,6 +30,10 @@
 //!   input method, so `hide_keyboard` and `show_keyboard` disable and enable it. These backends
 //!   send typed text as `KeyboardInput` events and no `Ime` events, so the application has to apply
 //!   it itself, for example with [`apply_key_event`].
+//! - **Wayland:** works with compositors that support `text-input-v3`. `show_keyboard` enables the
+//!   text input again, which makes compositors show their on-screen keyboard, and is ignored while
+//!   text is being composed. `hide_keyboard` does nothing and `KeyboardVisibilityChanged` is not
+//!   sent: the protocol has neither.
 //! - **Web / Orbital:** Unsupported.
 //!
 //! [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input

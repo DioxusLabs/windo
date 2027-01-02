@@ -36,7 +36,7 @@ use text_input::TextInputData;
 pub use text_input::{ClientState as TextInputClientState, TextInputState};
 use touch::TouchPoint;
 
-pub(crate) use crate::seat::text_input::ZwpTextInputV3Ext;
+pub(crate) use crate::seat::text_input::{SerialState, TextInputChange, ZwpTextInputV3Ext};
 
 #[derive(Debug, Default)]
 pub struct WinitSeatState {

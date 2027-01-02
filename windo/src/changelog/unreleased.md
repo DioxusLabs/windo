@@ -75,7 +75,8 @@ changelog entry.
 - Add `ApplicationHandler::text_input()`, which lends the system the focused text document as a
   `TextInputClient` to read and edit, instead of using `WindowEvent::Ime` and
   `Window::request_ime_update()`. See the `text_input` module. On macOS, `NSTextInputClient` works
-  on the document directly, and the user's key bindings apply to it.
+  on the document directly, and the user's key bindings apply to it. On Wayland, each
+  `text-input-v3` change is applied to it as one edit.
 - Add `Window::text_input_changed()`, to tell the system what changed in a text input document or
   that another document has focus, and `Window::show_keyboard()` and `Window::hide_keyboard()`, to
   control the on-screen keyboard while the document keeps focus.
@@ -108,3 +109,5 @@ changelog entry.
   disconnected.
 - On X11, fix `Ime::Preedit` not being sent with input methods that update the preedit without
   starting it first, such as Fcitx5.
+- On Wayland, fix a preedit being dropped when the compositor sends it before a commit string that
+  belongs to the same change, as Sway does.

@@ -45,12 +45,7 @@ wayland-backend = { version = "0.3.10", default-features = false, features = ["c
 wayland-client = "0.31.14"
 wayland-protocols = { version = "0.32.12", features = ["staging", "unstable"] }
 wayland-protocols-plasma = { version = "0.3.8", features = ["client"] }
-windo-common = { workspace = true, features = [
-    "xkb",
-    "wayland",
-    "text-input",
-    "timestamp-handler",
-] }
+windo-common = { workspace = true, features = ["xkb", "wayland", "timestamp-handler"] }
 
 [package.metadata.docs.rs]
 features = ["dlopen", "serde", "csd-adwaita"]

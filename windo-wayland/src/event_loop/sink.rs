@@ -2,11 +2,11 @@
 
 use std::vec::Drain;
 
-use windo_common::text_input::ImeSession;
-use windo_core::event::{DeviceEvent, Ime, WindowEvent};
+use windo_core::event::{DeviceEvent, WindowEvent};
 use windo_core::window::WindowId;
 
 use super::Event;
+use crate::seat::TextInputChange;
 
 /// An event loop's sink to deliver events from the Wayland event callbacks
 /// to the windo's user.
@@ -38,10 +38,10 @@ impl EventSink {
         self.window_events.push(Event::Window { event, window_id });
     }
 
-    /// Add an event of the input method, in the session that it is sent in.
+    /// Add what an input method did to a queue.
     #[inline]
-    pub fn push_ime_event(&mut self, ime: Ime, window_id: WindowId, session: ImeSession) {
-        self.window_events.push(Event::Ime { window_id, ime, session });
+    pub(crate) fn push_text_input_event(&mut self, change: TextInputChange, window_id: WindowId) {
+        self.window_events.push(Event::TextInput { change, window_id });
     }
 
     #[inline]

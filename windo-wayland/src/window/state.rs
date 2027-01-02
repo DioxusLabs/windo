@@ -29,6 +29,7 @@ use windo_core::error::{CreateWindowError, InvalidInput, NotSupportedError, Requ
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use windo_core::window::{ResizeDirection, Theme, WindowAttributes, WindowId};
 
+use self::ime::DocumentState;
 use crate::event_loop::OwnedDisplayHandle;
 use crate::seat::{
     PointerConstraintsState, TextInputClientState, WinitPointerData, WinitPointerDataExt,
@@ -42,7 +43,7 @@ use crate::{ActiveEventLoop, logical_to_physical_rounded, output};
 mod configure;
 mod cursor;
 mod frame;
-mod ime;
+pub(crate) mod ime;
 mod window_type;
 use cursor::GrabState;
 pub use frame::FrameCallbackState;
@@ -168,6 +169,9 @@ pub struct WindowState {
     /// soon as it becomes available without application involvement.
     text_input_state: Option<TextInputClientState>,
 
+    /// What the application did to the document it returns from `ApplicationHandler::text_input`.
+    pub(crate) document: DocumentState,
+
     /// The text inputs observed on the window.
     text_inputs: Vec<ZwpTextInputV3>,
 
@@ -280,6 +284,7 @@ impl WindowState {
             seat_focus: Default::default(),
             has_pending_move: None,
             text_input_state: None,
+            document: Default::default(),
             max_surface_size: None,
             min_surface_size: LogicalSize::new(0, 0),
             resize_increments: None,
