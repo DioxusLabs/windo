@@ -83,6 +83,7 @@ impl ActiveEventLoop {
             }
             // The handler is in use if the application itself moved the focus away.
             runner.with_text_input(window_id, |client| text_input.finish_composition(client));
+            text_input.forget_keys();
             has_focus.set(false);
 
             let clear_modifiers = (!modifiers.get().is_empty()).then(|| {

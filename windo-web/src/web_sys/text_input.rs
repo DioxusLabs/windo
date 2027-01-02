@@ -73,13 +73,15 @@ pub struct TextInput {
     touching: Cell<bool>,
     /// The `<textarea>` is blurred only to end its composition.
     restarting: Cell<bool>,
-    /// The `code` of the pressed keys that the browser turns into edits.
-    keys: RefCell<Vec<String>>,
+    /// The `code` of each pressed key, and whether the press was reported to the application.
+    keys: RefCell<Vec<(String, bool)>>,
 }
 
 struct TextArea {
     element: HtmlTextAreaElement,
     style: CssStyleDeclaration,
+    /// How far the start of the composition is from the left edge, while there is one.
+    composition_offset: Cell<Option<i32>>,
 }
 
 /// The state while the application has a document.
@@ -258,7 +260,6 @@ impl TextInput {
             return;
         };
         drop(session);
-        self.keys.borrow_mut().clear();
         if let Some(text_area) = &self.text_area {
             if is_active(&text_area.element) {
                 focus(&self.canvas);
@@ -272,9 +273,13 @@ impl TextInput {
         }
     }
 
+    /// The window lost focus, and will not hear of the release of its keys.
+    pub fn forget_keys(&self) {
+        self.keys.borrow_mut().clear();
+    }
+
     /// The window lost focus, which ends the composition.
     pub fn finish_composition(&self, client: &mut dyn TextInputClient) {
-        self.keys.borrow_mut().clear();
         if let Some(session) = self.session.borrow_mut().as_mut() {
             session.end_composition(client);
         }
@@ -283,11 +288,33 @@ impl TextInput {
     /// What a pressed key does. Keys that type text are left to the browser while there is a
     /// document.
     pub fn key_pressed(&self, event: &KeyboardEvent) -> KeyUse {
+        let key_use = self.key_use(event);
+        let code = event.code();
+        let mut keys = self.keys.borrow_mut();
+        // The input method may take over a key while it is held down.
+        let held = keys.iter().any(|(pressed, reported)| *pressed == code && *reported);
+        keys.retain(|(pressed, _)| *pressed != code);
+        keys.push((code, held || key_use != KeyUse::Text));
+        key_use
+    }
+
+    /// Whether the release of a key is reported, which it is if the press was.
+    pub fn key_released(&self, event: &KeyboardEvent) -> KeyUse {
+        let code = event.code();
+        let mut keys = self.keys.borrow_mut();
+        let pressed = keys.iter().position(|(pressed, _)| *pressed == code);
+        let reported = match pressed.map(|index| keys.swap_remove(index)) {
+            Some((_, reported)) => reported,
+            // Firefox on Linux does not send the press of a key that the input method used.
+            None => !self.receives(event),
+        };
+        if reported { KeyUse::Other } else { KeyUse::Text }
+    }
+
+    fn key_use(&self, event: &KeyboardEvent) -> KeyUse {
         if !self.receives(event) {
             return KeyUse::Other;
         }
-        let code = event.code();
-        let mut keys = self.keys.borrow_mut();
         let composing =
             self.session.borrow().as_ref().is_some_and(|session| session.composition.is_some());
         if composing
@@ -295,12 +322,8 @@ impl TextInput {
             || event.key_code() == KEY_CODE_PROCESS
             || self.types_text(event)
         {
-            if !keys.contains(&code) {
-                keys.push(code);
-            }
             return KeyUse::Text;
         }
-        keys.retain(|pressed| *pressed != code);
         match action_for_key(&event::key(event), event::keyboard_modifiers(event)) {
             // The browser does not edit the text with these.
             Some(
@@ -312,15 +335,6 @@ impl TextInput {
             | None => KeyUse::Other,
             Some(_) => KeyUse::Edit,
         }
-    }
-
-    /// What a released key did when it was pressed.
-    pub fn key_released(&self, event: &KeyboardEvent) -> KeyUse {
-        let code = event.code();
-        let mut keys = self.keys.borrow_mut();
-        let len = keys.len();
-        keys.retain(|pressed| *pressed != code);
-        if keys.len() != len { KeyUse::Text } else { KeyUse::Other }
     }
 
     /// Whether the browser turns keys sent to the target of `event` into text.
@@ -495,7 +509,7 @@ impl TextInput {
             let start = session.composition.as_ref().map_or(selection.start, |range| range.start);
             if let Some(rect) = client.rect_for_range(start..start) {
                 let canvas = self.canvas.get_bounding_client_rect();
-                text_area.place(&self.to_client_rect(rect), &canvas);
+                text_area.place(&self.to_client_rect(rect), &canvas, session.composition.is_some());
             }
         }
     }
@@ -663,7 +677,7 @@ impl TextArea {
         ] {
             let _ = style.set_property(property, value);
         }
-        Self { element, style }
+        Self { element, style, composition_offset: Cell::new(None) }
     }
 
     fn contents(&self) -> (String, Selection) {
@@ -681,12 +695,27 @@ impl TextArea {
     }
 
     /// Move to `rect`, or to the closest place inside of `canvas`.
-    fn place(&self, rect: &DomRect, canvas: &DomRect) {
+    ///
+    /// The browser scrolls the caret into view, so the text at `rect` is the text at the caret.
+    /// During a composition it must stay the start of the composition, for the input method's
+    /// windows, so the `<textarea>` is made wide enough to not have to scroll.
+    fn place(&self, rect: &DomRect, canvas: &DomRect, composing: bool) {
+        if !composing {
+            if self.composition_offset.take().is_some() {
+                let _ = self.style.set_property("width", "1px");
+            }
+        } else if self.composition_offset.get().is_none() {
+            let scrolled = self.element.scroll_left();
+            let width = f64::from(scrolled) + canvas.width();
+            let _ = self.style.set_property("width", &format!("{width}px"));
+            self.composition_offset.set(Some(scrolled - self.element.scroll_left()));
+        }
+        let offset = f64::from(self.composition_offset.get().unwrap_or(0));
         let height = rect.height().max(1.);
         let left = rect.x().min(canvas.right() - 1.).max(canvas.left());
         let top = rect.y().min(canvas.bottom() - height).max(canvas.top());
         for (property, value) in [
-            ("left", left),
+            ("left", left - offset),
             ("top", top),
             ("height", height),
             ("line-height", height),
