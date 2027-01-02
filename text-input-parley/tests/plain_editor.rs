@@ -320,6 +320,16 @@ fn carets_at_a_soft_wrap() {
     assert_eq!(c.hit_test(Point::new(1e6, upper.y0 + 1.0)), Some(end));
     assert_eq!(c.hit_test(Point::new(0.0, lower.y0 + 1.0)), Some(start));
 
+    // The candidate window goes to the line with the caret.
+    c.set_composition(Some(0..9));
+    for (caret, line) in [(end, upper), (start, lower)] {
+        c.set_selection(caret.into());
+        let (position, _) = windo::text_input::cursor_area(&mut c);
+        assert_eq!(position.to_physical::<f64>(1.0).y, line.y0);
+    }
+    c.set_composition(None);
+    c.set_selection(Selection::caret(0));
+
     // The selection keeps it, and a change of only the affinity is a change.
     let record = record(&mut c);
     c.set_selection(start.into());
@@ -349,4 +359,53 @@ fn a_read_only_field_refuses_edits() {
     assert!(!c.delete_surrounding(1, 0).accepted);
     assert_eq!(c.text(0..c.len()), "ab");
     assert_eq!((c.selection(), c.composition()), (before, None));
+}
+
+#[test]
+fn replacing_part_of_a_grapheme_cluster() {
+    // An accent of a letter, and the joiner of an emoji sequence.
+    for (old, range, new) in [
+        ("e\u{301}a", 1..3, "ea"),
+        ("👩\u{200d}🚀", 4..7, "👩🚀"),
+        ("👩\u{200d}🚀", 7..11, "👩\u{200d}"),
+    ] {
+        let mut c = client(old);
+        let record = record(&mut c);
+        let removed = old[range.clone()].to_owned();
+        let edit = c.commit_in(range.clone(), "");
+        assert!(edit.accepted);
+        assert_eq!(c.text(0..c.len()), new);
+        let change = TextChange::new(range.start, &removed, "");
+        assert_eq!(updates(&record)[0], TextInputUpdate::TextChanged(change));
+    }
+}
+
+#[test]
+fn logical_movement_in_mixed_text() {
+    let text = "abc אבג xyz";
+    let mut c = client(text);
+    if !has_fonts(&mut c) {
+        return;
+    }
+    let boundaries: Vec<_> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+    for pair in boundaries.windows(2) {
+        let (before, after) = (pair[0], pair[1]);
+        let (to_before, to_after) = (Some(before.into()), Some(after.into()));
+        assert_eq!(c.offset_for_movement(after.into(), Movement::Backward), to_before);
+        assert_eq!(c.offset_for_movement(before.into(), Movement::Forward), to_after);
+        // Moving and extending go to the same place.
+        c.set_selection(Selection::caret(after));
+        c.perform_action(TextAction::Extend(Movement::Backward));
+        assert_eq!((c.selection().anchor, c.selection().focus), (after, before));
+        c.perform_action(TextAction::Move(Movement::Forward));
+        assert_eq!(c.selection().focus, after);
+        c.perform_action(TextAction::Move(Movement::Backward));
+        assert_eq!(c.selection().focus, before);
+    }
+    let mut rtl = |range| {
+        let mut rtl = None;
+        c.rects_for_range(range, &mut |rect| rtl = Some(rect.rtl));
+        rtl
+    };
+    assert_eq!((rtl(0..3), rtl(4..10), rtl(11..14)), (Some(false), Some(true), Some(false)));
 }

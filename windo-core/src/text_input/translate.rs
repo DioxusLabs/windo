@@ -14,6 +14,9 @@ use crate::window::{ImeHint, ImePurpose, ImeRequestData, ImeSurroundingText};
 ///
 /// Returns the edit that the event asked for, if any, for [`PendingUpdates::acknowledge`].
 ///
+/// A [`Preedit`](Ime::Preedit) without a cursor puts the caret at the end of the composition. That
+/// it should be hidden is lost.
+///
 /// [`PendingUpdates::acknowledge`]: text_input_client::PendingUpdates::acknowledge
 pub fn apply_ime_event(client: &mut dyn TextInputClient, event: &Ime) -> Option<Edit> {
     match event {
@@ -58,8 +61,7 @@ pub fn hint_and_purpose(traits: &TextInputTraits) -> (ImeHint, ImePurpose) {
         _ => ImePurpose::Normal,
     };
     let mut hint = ImeHint::NONE;
-    let secret = matches!(traits.purpose, Purpose::Password | Purpose::Pin);
-    if secret {
+    if traits.is_secret() {
         hint |= ImeHint::HIDDEN_TEXT | ImeHint::SENSITIVE_DATA;
     } else {
         hint.set(ImeHint::COMPLETION, traits.suggestions);
@@ -82,18 +84,24 @@ pub fn hint_and_purpose(traits: &TextInputTraits) -> (ImeHint, ImePurpose) {
 pub fn cursor_area(client: &mut dyn TextInputClient) -> (Position, Size) {
     let caret = client.selection().focus_caret();
     let focus = caret.offset;
+    let caret = client.caret_rect(caret);
     let mut area: Option<Rect> = None;
     if let Some(composition) = client.composition() {
-        let mut first = None;
+        let (mut first, mut on_line) = (None, false);
         client.rects_for_range(composition, &mut |line| {
             first.get_or_insert(line.rect);
-            if line.range.start <= focus && focus <= line.range.end {
+            if line.range.start <= focus && focus <= line.range.end && !on_line {
                 area = Some(line.rect);
+                // At a soft wrap the offset is on two lines, but the caret is on one.
+                on_line = caret.is_some_and(|caret| {
+                    let middle = (caret.y0 + caret.y1) / 2.0;
+                    line.rect.y0 <= middle && middle < line.rect.y1
+                });
             }
         });
         area = area.or(first);
     }
-    let area = area.or_else(|| client.caret_rect(caret)).unwrap_or_default();
+    let area = area.or(caret).unwrap_or_default();
     (
         PhysicalPosition::new(area.x0, area.y0).into(),
         PhysicalSize::new(area.width(), area.height()).into(),
@@ -101,7 +109,14 @@ pub fn cursor_area(client: &mut dyn TextInputClient) -> (Position, Size) {
 }
 
 /// The text around the selection, without the text being composed, cut to what Windo accepts.
+///
+/// For a [secret](TextInputTraits::is_secret) there is none.
 pub fn surrounding_text(client: &dyn TextInputClient) -> ImeSurroundingText {
+    let none = || ImeSurroundingText::new(String::new(), 0, 0).expect("offsets in the text");
+    if client.traits().is_secret() {
+        return none();
+    }
+
     // `ImeSurroundingText` rejects 4000 bytes and more; leave room for rounding the ends of the
     // excerpt out to `char` boundaries.
     const BUDGET: usize = ImeSurroundingText::MAX_TEXT_BYTES - 16;
@@ -110,9 +125,13 @@ pub fn surrounding_text(client: &dyn TextInputClient) -> ImeSurroundingText {
     let selection = client.selection();
     let piece = |range: Range<usize>| excluding(client, range, composition.as_ref());
 
-    let selected = piece(selection.range());
-    let (selected, start, end) = if selected.len() <= BUDGET {
-        (selected, selection.start(), selection.end())
+    // Measured before reading it: everything may be selected.
+    let composed = composition.clone().map_or(0, |composition| {
+        let start = composition.start.max(selection.start());
+        composition.end.min(selection.end()).saturating_sub(start)
+    });
+    let (selected, start, end) = if selection.range().len() - composed <= BUDGET {
+        (piece(selection.range()), selection.start(), selection.end())
     } else {
         // The selection does not fit: describe just the caret.
         (String::new(), selection.focus, selection.focus)
@@ -126,8 +145,7 @@ pub fn surrounding_text(client: &dyn TextInputClient) -> ImeSurroundingText {
     let (cursor, anchor) =
         if selection.focus <= selection.anchor { (near, far) } else { (far, near) };
     let text = before + &selected + &after;
-    ImeSurroundingText::new(text, cursor, anchor)
-        .unwrap_or_else(|_| ImeSurroundingText::new(String::new(), 0, 0).unwrap())
+    ImeSurroundingText::new(text, cursor, anchor).unwrap_or_else(|_| none())
 }
 
 /// The text in `range` that is not in `excluded`.

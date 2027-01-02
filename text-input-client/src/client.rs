@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use crate::{
     Caret, Edit, Movement, Point, RangeRect, Rect, Selection, TextAction, TextChange,
-    TextInputTraits, UpdateSink,
+    TextInputTraits, UpdateSink, floor_char_boundary,
 };
 
 /// How many bytes the default UTF-16 conversions read per [`TextInputClient::text`] call.
@@ -103,6 +103,10 @@ pub trait TextInputClient {
 
     /// Replace the text in `range` with `text`.
     ///
+    /// Exactly that range: it can start or end anywhere between two `char`s, also inside a
+    /// grapheme cluster, such as between a letter and its combining accent. A document that can't
+    /// do that returns `false` without having changed anything.
+    ///
     /// The selection and the composition range are adjusted with
     /// [`adjust_offset`](crate::adjust_offset) so that they keep referring to the same text; a
     /// composition range that becomes empty ends the composition. The caret keeps its affinity.
@@ -121,7 +125,13 @@ pub trait TextInputClient {
     /// The system is about to make several changes that form one logical edit.
     ///
     /// Calls nest. An implementation can defer layout, redraw and change observers until the
-    /// matching [`end_batch`](Self::end_batch).
+    /// matching [`end_batch`](Self::end_batch), but not its reports to the
+    /// [`UpdateSink`](crate::UpdateSink): each change is reported before the method that makes it
+    /// returns.
+    ///
+    /// A document that filters or reformats what is typed best does so in `end_batch`, and only
+    /// while nothing is being composed: an input method can't go on with a composition that is
+    /// changed under it.
     fn begin_batch(&mut self) {}
 
     /// The end of a group of changes started with [`begin_batch`](Self::begin_batch).
@@ -298,18 +308,21 @@ pub trait TextInputClientExt: TextInputClient {
     ///
     /// `cursor` is the selection to show inside the new composition, in bytes relative to the
     /// start of `text`; `None` puts the caret at its end. Empty `text` ends the composition.
+    ///
+    /// There is no way to say that the caret should be hidden while composing.
     fn compose_in(
         &mut self,
         target: Range<usize>,
         text: &str,
         cursor: Option<Range<usize>>,
     ) -> Edit {
-        let start = target.start.min(self.len());
-        let len = text.len();
+        let target = clamp_to_document(self, target);
+        let (start, len) = (target.start, text.len());
         let composition = (!text.is_empty()).then_some(start..start + len);
         let selection = match cursor {
             Some(cursor) => {
-                Selection::new(start + cursor.start.min(len), start + cursor.end.min(len))
+                let offset = |offset| start + floor_char_boundary(text, offset);
+                Selection::new(offset(cursor.start), offset(cursor.end))
             },
             None => Selection::caret(start + len),
         };
@@ -325,7 +338,8 @@ pub trait TextInputClientExt: TextInputClient {
     /// Replace `target` with `text`, end the composition and put the caret after the inserted
     /// text.
     fn commit_in(&mut self, target: Range<usize>, text: &str) -> Edit {
-        let caret = target.start.min(self.len()) + text.len();
+        let target = clamp_to_document(self, target);
+        let caret = target.start + text.len();
         self.edit(target, text, Selection::caret(caret), None)
     }
 
@@ -356,19 +370,21 @@ pub trait TextInputClientExt: TextInputClient {
         selection: Selection,
         composition: Option<Range<usize>>,
     ) -> Edit {
+        let target = clamp_to_document(self, target);
+        let old_len = self.len();
+        let selection = selection.with_affinity(self.selection().affinity);
         self.begin_batch();
-        let change = (!target.is_empty() || !text.is_empty()).then(|| {
-            TextChange::new(target.start.min(self.len()), &self.text(target.clone()), text)
-        });
-        let accepted = change.is_none() || self.replace(target, text);
+        let change = (!target.is_empty() || !text.is_empty())
+            .then(|| TextChange::new(target.start, &self.text(target.clone()), text));
+        let accepted = change.is_none() || replace_exactly(self, target, text);
         if (accepted || composition.is_none()) && self.composition() != composition {
             self.set_composition(composition.clone());
         }
         if accepted {
-            self.set_selection(selection.with_affinity(self.selection().affinity));
+            self.set_selection(selection);
         }
         self.end_batch();
-        Edit { accepted, text: change, inserted: text.to_owned(), selection, composition }
+        Edit { accepted, old_len, text: change, inserted: text.to_owned(), selection, composition }
     }
 
     /// End the composition, keeping its text.
@@ -420,6 +436,7 @@ pub trait TextInputClientExt: TextInputClient {
         } else {
             String::new()
         };
+        let old_len = self.len();
         let mut change: Option<TextChange> = None;
         let mut accepted = true;
         self.begin_batch();
@@ -427,39 +444,38 @@ pub trait TextInputClientExt: TextInputClient {
         if after > 0 {
             let range = keep.end..keep.end + after;
             change = Some(TextChange::new(range.start, &self.text(range.clone()), ""));
-            accepted = self.replace(range, "");
+            accepted = replace_exactly(self, range, "");
         }
         if before > 0 && accepted {
             let range = keep.start - before..keep.start;
             let removed = TextChange::new(range.start, &self.text(range.clone()), "");
             change = Some(change.map_or(removed.clone(), |change| change.then(&removed)));
-            accepted = self.replace(range, "");
+            accepted = replace_exactly(self, range, "");
         }
         self.end_batch();
         let selection = Selection::new(selection.anchor - before, selection.focus - before)
             .with_affinity(selection.affinity);
         let composition = composition.map(|range| range.start - before..range.end - before);
-        Edit { accepted, text: change, inserted, selection, composition }
+        Edit { accepted, old_len, text: change, inserted, selection, composition }
     }
 
     /// [`delete_surrounding`](Self::delete_surrounding) with lengths in UTF-16 code units, as
-    /// Android's `deleteSurroundingText` counts them.
+    /// Android's `deleteSurroundingText` counts them. A length that would split a surrogate pair is
+    /// rounded down so that the `char` is kept.
     fn delete_surrounding_utf16(&mut self, before: usize, after: usize) -> Edit {
         let mut keep = self.selection().range();
         if let Some(composition) = self.composition() {
             keep = keep.start.min(composition.start)..keep.end.max(composition.end);
         }
-        let to_delta = |n: usize| n.min(isize::MAX as usize) as isize;
-        let start = self.offset_by_utf16(keep.start, -to_delta(before));
-        let end = self.offset_by_utf16(keep.end, to_delta(after));
+        let start = start_within_utf16(self, keep.start, before);
+        let end = self.offset_by_utf16(keep.end, after.min(isize::MAX as usize) as isize);
         self.delete_surrounding(keep.start - start, end - keep.end)
     }
 
     /// The text before the selection, up to `max_utf16` UTF-16 code units of it.
     fn text_before_selection_utf16(&self, max_utf16: usize) -> Cow<'_, str> {
         let end = self.selection().start();
-        let start = self.offset_by_utf16(end, -(max_utf16.min(isize::MAX as usize) as isize));
-        self.text(start..end)
+        self.text(start_within_utf16(self, end, max_utf16)..end)
     }
 
     /// The text after the selection, up to `max_utf16` UTF-16 code units of it.
@@ -482,10 +498,37 @@ pub(crate) fn floor_offset<C: TextInputClient + ?Sized>(client: &C, offset: usiz
     offset
 }
 
+/// [`floor_offset`] for both ends of `range`, as [`clamp_range`](crate::clamp_range) does it.
+fn clamp_to_document<C: TextInputClient + ?Sized>(client: &C, range: Range<usize>) -> Range<usize> {
+    let end = floor_offset(client, range.end);
+    floor_offset(client, range.start.min(end))..end
+}
+
+/// The start of the longest text that ends at `end` and has at most `max` UTF-16 code units.
+fn start_within_utf16<C: TextInputClient + ?Sized>(client: &C, end: usize, max: usize) -> usize {
+    let start = client.offset_by_utf16(end, -(max.min(isize::MAX as usize) as isize));
+    if client.utf16_len(start..end) <= max {
+        return start;
+    }
+    // The limit is inside a surrogate pair, which `offset_by_utf16` rounded down to include.
+    start + client.text(start..end).chars().next().map_or(0, char::len_utf8)
+}
+
+/// [`TextInputClient::replace`], not taking the document's word for it. `range` is clamped.
+fn replace_exactly<C: TextInputClient + ?Sized>(
+    client: &mut C,
+    range: Range<usize>,
+    text: &str,
+) -> bool {
+    let expected = client.len() - range.len() + text.len();
+    client.replace(range, text) && client.len() == expected
+}
+
 /// An edit that leaves the document as it is.
 fn unchanged<C: TextInputClient + ?Sized>(client: &C) -> Edit {
     Edit {
         accepted: true,
+        old_len: client.len(),
         text: None,
         inserted: String::new(),
         selection: client.selection(),

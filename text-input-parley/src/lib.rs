@@ -18,7 +18,7 @@ use std::marker::PhantomData;
 use std::ops::Range;
 
 use parley::{
-    Brush, Cursor, FontContext, LayoutContext, PlainEditor, PlainEditorDriver,
+    Brush, Cluster, Cursor, FontContext, LayoutContext, PlainEditor, PlainEditorDriver,
     Selection as ParleySelection,
 };
 use text_input_client::{
@@ -197,14 +197,14 @@ where
         let selection = self.selection();
         let composition = self.composition();
 
-        // `PlainEditor` can only replace its selection, so move the selection to the range,
-        // replace, then put the selection and composition where the trait says they go. The
-        // composition is dropped for the duration: `PlainEditor` adjusts it by its own rules,
-        // which can leave it inside a character when the replacement overlaps it.
+        // The driver's edits replace its selection, which snaps to grapheme clusters. Replacing all
+        // of the text is exact, and it is laid out again either way. The selection and the
+        // composition are then put where the trait says they go.
+        let mut new_text = self.editor().raw_text().to_owned();
+        new_text.replace_range(range.clone(), text);
         let mut driver = self.driver();
         driver.finish_compose();
-        driver.select_byte_range(range.start, range.end);
-        driver.insert_or_replace_selection(text);
+        driver.editor.set_text(&new_text);
         let composition = composition
             .map(|composition| adjust_range(&composition, &range, text.len()))
             .filter(|composition| !composition.is_empty());
@@ -233,15 +233,19 @@ where
         ) else {
             return;
         };
-        // Parley does not report the direction of each rectangle, only of the paragraph.
-        let rtl = layout.is_rtl();
+        // A rectangle can cover text of both directions: this is the one it starts with.
+        let is_rtl = |offset| {
+            Cluster::from_byte_index(layout, offset).map_or(layout.is_rtl(), |c| c.is_rtl())
+        };
         if range.is_empty() {
+            let rtl = is_rtl(range.start);
             sink(RangeRect::new(to_rect(start.geometry(layout, 0.0)), range, rtl));
             return;
         }
         ParleySelection::new(start, end).geometry_with(layout, |bbox, line| {
             let line = layout.get(line).map_or(range.clone(), |l| l.text_range());
             let range = range.start.max(line.start)..range.end.min(line.end);
+            let rtl = is_rtl(range.start);
             sink(RangeRect::new(to_rect(bbox), range, rtl));
         });
     }
@@ -271,15 +275,17 @@ where
         let layout = editor.try_layout()?;
         let cursor = to_cursor(editor, Caret::new(offset, from.affinity))?;
         let selection = ParleySelection::from(cursor);
-        // Parley moves by cluster visually; in a right-to-left paragraph "backward" is right.
-        let rtl = layout.is_rtl();
         let moved = match movement {
             Movement::Left => selection.previous_visual(layout, false),
             Movement::Right => selection.next_visual(layout, false),
-            Movement::Backward if rtl => selection.next_visual(layout, false),
-            Movement::Backward => selection.previous_visual(layout, false),
-            Movement::Forward if rtl => selection.previous_visual(layout, false),
-            Movement::Forward => selection.next_visual(layout, false),
+            Movement::Backward => {
+                let [before, _] = cursor.logical_clusters(layout);
+                return Some(before.map_or(0, |cluster| cluster.text_range().start).into());
+            },
+            Movement::Forward => {
+                let [_, after] = cursor.logical_clusters(layout);
+                return Some(after.map_or(len, |cluster| cluster.text_range().end).into());
+            },
             Movement::Up => selection.previous_line(layout, false),
             Movement::Down => selection.next_line(layout, false),
             Movement::WordLeft => selection.previous_visual_word(layout, false),
@@ -342,7 +348,29 @@ where
     }
 
     fn perform_unrecorded(&mut self, action: TextAction) -> bool {
-        let rtl = self.laid_out().try_layout().is_some_and(|l| l.is_rtl());
+        // The driver only moves visually.
+        if let TextAction::Move(movement) | TextAction::Extend(movement) = action
+            && let Movement::Backward
+            | Movement::Forward
+            | Movement::WordBackward
+            | Movement::WordForward = movement
+        {
+            let selection = self.selection();
+            let extend = matches!(action, TextAction::Extend(_));
+            let caret = match movement {
+                Movement::Backward if !extend && !selection.is_collapsed() => {
+                    selection.start().into()
+                },
+                Movement::Forward if !extend && !selection.is_collapsed() => selection.end().into(),
+                _ => match self.offset_for_movement(selection.focus_caret(), movement) {
+                    Some(caret) => caret,
+                    None => return false,
+                },
+            };
+            let anchor = if extend { selection.anchor } else { caret.offset };
+            self.select(Selection::to_caret(anchor, caret));
+            return true;
+        }
         let read_only = self.traits.read_only;
         let multiline = self.traits.multiline;
         let mut driver = self.driver();
@@ -350,18 +378,10 @@ where
             TextAction::Move(movement) => match movement {
                 Movement::Left => driver.move_left(),
                 Movement::Right => driver.move_right(),
-                Movement::Backward if rtl => driver.move_right(),
-                Movement::Backward => driver.move_left(),
-                Movement::Forward if rtl => driver.move_left(),
-                Movement::Forward => driver.move_right(),
                 Movement::Up => driver.move_up(),
                 Movement::Down => driver.move_down(),
                 Movement::WordLeft => driver.move_word_left(),
                 Movement::WordRight => driver.move_word_right(),
-                Movement::WordBackward if rtl => driver.move_word_right(),
-                Movement::WordBackward => driver.move_word_left(),
-                Movement::WordForward if rtl => driver.move_word_left(),
-                Movement::WordForward => driver.move_word_right(),
                 Movement::LineStart => driver.move_to_line_start(),
                 Movement::LineEnd => driver.move_to_line_end(),
                 Movement::ParagraphStart => driver.move_to_hard_line_start(),
@@ -373,18 +393,10 @@ where
             TextAction::Extend(movement) => match movement {
                 Movement::Left => driver.select_left(),
                 Movement::Right => driver.select_right(),
-                Movement::Backward if rtl => driver.select_right(),
-                Movement::Backward => driver.select_left(),
-                Movement::Forward if rtl => driver.select_left(),
-                Movement::Forward => driver.select_right(),
                 Movement::Up => driver.select_up(),
                 Movement::Down => driver.select_down(),
                 Movement::WordLeft => driver.select_word_left(),
                 Movement::WordRight => driver.select_word_right(),
-                Movement::WordBackward if rtl => driver.select_word_right(),
-                Movement::WordBackward => driver.select_word_left(),
-                Movement::WordForward if rtl => driver.select_word_left(),
-                Movement::WordForward => driver.select_word_right(),
                 Movement::LineStart => driver.select_to_line_start(),
                 Movement::LineEnd => driver.select_to_line_end(),
                 Movement::ParagraphStart => driver.select_to_hard_line_start(),

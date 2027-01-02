@@ -13,7 +13,7 @@ use windo_core::application::ApplicationHandler;
 use windo_core::application::macos::ApplicationHandlerExtMacOS;
 use windo_core::event::{DeviceEvent, DeviceId, Ime, StartCause, WindowEvent};
 use windo_core::event_loop::ActiveEventLoop;
-use windo_core::text_input::text_input_client::PendingUpdates;
+use windo_core::text_input::text_input_client::{PendingUpdates, TextInputClientExt};
 use windo_core::text_input::{
     TextInputClient, TextInputUpdate, apply_ime_event, ime_request_data, with_text_input,
 };
@@ -41,6 +41,14 @@ struct State {
     keyboard: Option<bool>,
     /// What the input method was last told, if it is enabled for a document.
     sent: Option<ImeRequestData>,
+    /// The application has a document, whether or not the input method is enabled for it.
+    has_document: bool,
+    /// The input method was disabled or reset, and the events that the backend still has from
+    /// before have not all arrived: they are for a document, or a state of it, that is gone. The
+    /// next [`Ime::Disabled`] or [`Ime::Enabled`] comes after them.
+    stale_events: bool,
+    /// The document did something else than the input method asked for and now takes for done.
+    out_of_step: bool,
     /// The input method is composing text, going by its events.
     composing: bool,
     /// The backend refused to enable the input method for this document.
@@ -79,13 +87,18 @@ impl WindowTextInput {
 
     /// `Window::text_input_changed`.
     pub fn text_input_changed(&self, update: TextInputUpdate) {
-        lock(&self.state).updates.push(update);
+        let mut state = lock(&self.state);
+        if update == TextInputUpdate::Reset {
+            // That was about the last document.
+            state.keyboard = None;
+        }
+        state.updates.push(update);
     }
 
-    /// `Window::request_ime_update`: ignored while the input method is enabled for a document,
-    /// whose state it has then.
+    /// `Window::request_ime_update`: ignored while there is a document, which the input method gets
+    /// its state from.
     pub fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        if lock(&self.state).sent.is_some() {
+        if lock(&self.state).has_document {
             return Ok(());
         }
         (self.request)(request)
@@ -95,7 +108,7 @@ impl WindowTextInput {
     fn flush(&self, app: &mut dyn ApplicationHandler) {
         // The application and the backend are called with the state unlocked: both may use the
         // window.
-        let (updates, sent, hidden, composing) = {
+        let (updates, sent, hidden, composing, out_of_step) = {
             let mut state = lock(&self.state);
             let updates = state.updates.take();
             let keyboard = state.keyboard.take().filter(|_| IME_IS_KEYBOARD);
@@ -113,30 +126,40 @@ impl WindowTextInput {
             if state.unsupported {
                 return;
             }
-            (updates, state.sent.clone(), state.keyboard_hidden, state.composing)
+            let out_of_step = std::mem::take(&mut state.out_of_step);
+            (updates, state.sent.clone(), state.keyboard_hidden, state.composing, out_of_step)
         };
 
         let document = with_text_input(app, self.id, |client| {
             (ime_request_data(client), client.composition().is_some())
         });
+        lock(&self.state).has_document = document.is_some();
         let abandoned = composing && !document.as_ref().is_some_and(|(_, composing)| *composing);
         let data = document.map(|(data, _)| data).filter(|_| !hidden);
         let mut reset = updates.reset || abandoned;
         if reset {
             lock(&self.state).composing = false;
             if let (Some(reset_ime), Some(_), Some(_)) = (&self.reset, &sent, &data) {
+                lock(&self.state).stale_events = true;
                 reset_ime();
                 reset = false;
             }
         }
 
-        let (disable, request) = plan_requests(sent.as_ref(), reset, data.as_ref());
+        let (disable, mut request) = plan_requests(sent.as_ref(), reset, data.as_ref());
+        if out_of_step && request.is_none() {
+            request = data.clone().filter(|_| !disable).map(ImeRequest::Update);
+        }
         if disable {
-            let _ = (self.request)(ImeRequest::Disable);
-            lock(&self.state).sent = None;
+            self.disable();
         }
         if let Some(request) = request {
-            let result = (self.request)(request);
+            let mut result = (self.request)(request.clone());
+            if let Err(ImeRequestError::AlreadyEnabled) = result {
+                // The application enabled it itself before it had a document.
+                self.disable();
+                result = (self.request)(request);
+            }
             let mut state = lock(&self.state);
             match result {
                 Ok(()) => state.sent = data,
@@ -146,24 +169,64 @@ impl WindowTextInput {
         }
     }
 
-    /// Apply an event to the document that has focus. Returns `false` if there is none.
+    fn disable(&self) {
+        {
+            let mut state = lock(&self.state);
+            state.sent = None;
+            state.stale_events = true;
+        }
+        let _ = (self.request)(ImeRequest::Disable);
+    }
+
+    /// Apply an event to the document that has focus. Returns `false` if it is for the application.
     fn apply(&self, app: &mut dyn ApplicationHandler, ime: &Ime) -> bool {
+        // If the application switched documents, the event is from before the input method knows.
+        let switched = lock(&self.state).updates.reset;
+        if switched {
+            self.flush(app);
+        }
+        {
+            let mut state = lock(&self.state);
+            if state.stale_events {
+                state.stale_events = !matches!(ime, Ime::Enabled | Ime::Disabled);
+                if *ime != Ime::Enabled {
+                    return true;
+                }
+            }
+            // The end of a composition that is not the input method's: the document has its own.
+            let ends = match ime {
+                Ime::Preedit(text, _) => text.is_empty(),
+                Ime::Disabled => true,
+                _ => false,
+            };
+            if ends && !state.composing && state.has_document {
+                return true;
+            }
+        }
+
         // Keep what the application reported apart from what the document reports of this edit.
         let mut updates = lock(&self.state).updates.take();
         let applied = with_text_input(app, self.id, |client| {
             let edit = apply_ime_event(client, ime);
             let mut reported = lock(&self.state).updates.take();
+            let composes = matches!(ime, Ime::Preedit(text, _) if !text.is_empty());
             if let Some(edit) = edit {
-                // If it wasn't made as asked, `flush` sends what the document is like instead, and
-                // resets the input method if it composes something that the document does not.
-                let _ = reported.acknowledge(&edit, client);
+                if !reported.acknowledge(&edit, client) {
+                    lock(&self.state).out_of_step = true;
+                    if composes {
+                        // The input method can't go on from what the document has instead. Leave
+                        // that as text; `flush` resets the input method.
+                        client.finish_composition();
+                        reported.append(lock(&self.state).updates.take());
+                    }
+                }
                 // The caret moved: the candidate window has to follow it.
                 reported.push(TextInputUpdate::LayoutChanged);
             }
             updates.append(reported);
             let mut state = lock(&self.state);
             match ime {
-                Ime::Preedit(text, _) => state.composing = !text.is_empty(),
+                Ime::Preedit(..) => state.composing = composes,
                 Ime::Commit(_) | Ime::Disabled => state.composing = false,
                 Ime::Enabled | Ime::DeleteSurrounding { .. } => {},
             }
@@ -223,6 +286,9 @@ impl TextInputRegistry {
     /// Like [`register`](Self::register), for a backend that can make the input method drop what
     /// it is composing, with `reset`, without disabling it. Disabling it can switch it off for the
     /// user.
+    ///
+    /// After a `reset` the backend sends [`Ime::Enabled`], once it has sent what was left from
+    /// before.
     pub fn register_with_reset(
         &self,
         id: WindowId,
@@ -259,16 +325,19 @@ impl TextInputRegistry {
         }
     }
 
-    /// Apply an event to the document that has focus in the window. Returns `false` if there is
-    /// none.
+    /// Apply an event to the document that has focus in the window. Returns `false` if it is for
+    /// the application.
     fn apply(&self, app: &mut dyn ApplicationHandler, id: WindowId, ime: &Ime) -> bool {
         let window = self.windows().into_iter().find(|window| window.id == id);
         window.is_some_and(|window| window.apply(app, ime))
     }
 
-    /// The window got or lost focus, and with it perhaps the document in it.
-    fn focus_changed(&self, id: WindowId) {
+    /// The window got or lost focus, and with it perhaps the document in it. To be called before
+    /// the application is told.
+    fn focus_changed(&self, app: &mut dyn ApplicationHandler, id: WindowId) {
         if let Some(window) = self.windows().into_iter().find(|window| window.id == id) {
+            // The input method won't end it in this document any more.
+            with_text_input(app, id, |client| client.finish_composition());
             window.text_input_changed(TextInputUpdate::Reset);
         }
     }
@@ -329,7 +398,7 @@ impl<A: ApplicationHandler> ApplicationHandler for TextInputHandler<A> {
         match event {
             WindowEvent::Ime(ime) if self.registry.apply(&mut self.app, window_id, &ime) => {},
             WindowEvent::Focused(_) => {
-                self.registry.focus_changed(window_id);
+                self.registry.focus_changed(&mut self.app, window_id);
                 self.app.window_event(event_loop, window_id, event);
             },
             WindowEvent::Destroyed => {
@@ -383,7 +452,7 @@ impl<A: ApplicationHandler> ApplicationHandler for TextInputHandler<A> {
 #[cfg(test)]
 mod tests {
     use windo_core::text_input::text_input_client::{
-        Selection, SimpleDocument, TextInputClientExt, UpdateSink,
+        Purpose, Selection, SimpleDocument, UpdateSink,
     };
 
     use super::*;
@@ -518,8 +587,8 @@ mod tests {
         for (document, expected) in
             [(Some(document(&window, "")), vec!["enable"]), (None, vec!["disable"])]
         {
+            registry.focus_changed(&mut app, ID);
             app.0 = document;
-            registry.focus_changed(ID);
             registry.flush(&mut app);
             assert_eq!(take(&requests), expected);
         }
@@ -546,6 +615,7 @@ mod tests {
         let (registry, window, requests) = setup();
         let commit = Ime::Commit("hi".to_owned());
         assert!(!registry.apply(&mut App(None), ID, &commit));
+        window.text_input_changed(TextInputUpdate::Reset);
 
         let mut app = App(Some(document(&window, "")));
         registry.flush(&mut app);
@@ -556,10 +626,124 @@ mod tests {
         assert_eq!(app.0.as_ref().unwrap().as_str(), "hi");
 
         // What the application reported before the edit is not lost to it.
+        app.0.as_mut().unwrap().set_selection(Selection::caret(0));
+        assert!(registry.apply(&mut app, ID, &commit));
+        assert_eq!(app.0.as_ref().unwrap().as_str(), "hihi");
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["update"]);
+
+        // After a reset, the edit was for another document.
         window.text_input_changed(TextInputUpdate::Reset);
         assert!(registry.apply(&mut app, ID, &commit));
+        assert_eq!(app.0.as_ref().unwrap().as_str(), "hihi");
         registry.flush(&mut app);
         assert_eq!(take(&requests), ["disable", "enable"]);
+    }
+
+    fn preedit(text: &str) -> Ime {
+        Ime::Preedit(text.to_owned(), None)
+    }
+
+    #[test]
+    fn events_for_the_last_document_do_not_reach_the_next() {
+        let (registry, window, requests) = setup();
+        let mut app = App(Some(document(&window, "A")));
+        registry.flush(&mut app);
+        registry.apply(&mut app, ID, &preedit("x"));
+
+        let mut next = document(&window, "B");
+        next.set_composing_text("ni", None);
+        app.0 = Some(next);
+        window.text_input_changed(TextInputUpdate::Reset);
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["enable", "disable", "enable"]);
+
+        let text = |app: &App| {
+            let document = app.0.as_ref().unwrap();
+            (document.as_str().to_owned(), document.composition())
+        };
+        // What was queued when the input method was disabled, then the echo of that.
+        for event in [Ime::Commit("x".to_owned()), preedit("xy"), preedit(""), Ime::Disabled] {
+            assert!(registry.apply(&mut app, ID, &event));
+            assert_eq!(text(&app), ("Bni".to_owned(), Some(1..3)), "{event:?}");
+        }
+        for event in [Ime::Enabled, preedit(""), Ime::Disabled] {
+            assert!(registry.apply(&mut app, ID, &event));
+            assert_eq!(text(&app), ("Bni".to_owned(), Some(1..3)), "{event:?}");
+        }
+        registry.apply(&mut app, ID, &Ime::Commit("你".to_owned()));
+        assert_eq!(text(&app), ("B你".to_owned(), None));
+    }
+
+    #[test]
+    fn a_composition_is_finished_when_the_window_loses_focus() {
+        let (registry, window, _) = setup();
+        let mut app = App(Some(document(&window, "")));
+        registry.flush(&mut app);
+        registry.apply(&mut app, ID, &preedit("ni"));
+        registry.focus_changed(&mut app, ID);
+        let field = app.0.take().unwrap();
+        registry.flush(&mut app);
+        assert_eq!((field.as_str(), field.composition()), ("ni", None));
+    }
+
+    #[test]
+    fn an_input_method_that_the_application_enabled_is_taken_over() {
+        let registry = TextInputRegistry::default();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let window = registry.register(ID, {
+            let (requests, enabled) = (requests.clone(), Mutex::new(true));
+            move |request| {
+                let enable = matches!(request, ImeRequest::Enable(_));
+                lock(&requests).push(if enable { "enable" } else { "disable" });
+                if enable && *lock(&enabled) {
+                    return Err(ImeRequestError::AlreadyEnabled);
+                }
+                *lock(&enabled) = enable;
+                Ok(())
+            }
+        });
+        let mut app = App(Some(document(&window, "")));
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["enable", "disable", "enable"]);
+        for event in [Ime::Disabled, Ime::Enabled, Ime::Commit("a".to_owned())] {
+            assert!(registry.apply(&mut app, ID, &event));
+        }
+        assert_eq!(app.0.unwrap().as_str(), "a");
+    }
+
+    #[test]
+    fn a_refused_edit_is_told_to_the_input_method() {
+        let (registry, window, requests) = setup();
+        let mut app = App(Some(document(&window, "")));
+        registry.flush(&mut app);
+        registry.apply(&mut app, ID, &preedit("ni"));
+        registry.flush(&mut app);
+        take(&requests);
+
+        app.0.as_mut().unwrap().traits.read_only = true;
+        registry.apply(&mut app, ID, &preedit("nih"));
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["disable", "enable"]);
+        let field = app.0.as_ref().unwrap();
+        assert_eq!((field.as_str(), field.composition()), ("ni", None));
+
+        // Nothing is different, but the input method thinks so.
+        registry.apply(&mut app, ID, &Ime::Enabled);
+        registry.apply(&mut app, ID, &Ime::Commit("x".to_owned()));
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["update"]);
+    }
+
+    #[test]
+    fn a_password_is_not_sent() {
+        let mut document = SimpleDocument::new("hunter2");
+        document.set_selection(Selection::new(0, 3));
+        assert_eq!(ime_request_data(&mut document).surrounding_text.unwrap().text(), "hunter2");
+        for purpose in [Purpose::Password, Purpose::Pin] {
+            document.traits.purpose = purpose;
+            assert_eq!(ime_request_data(&mut document).surrounding_text.unwrap().text(), "");
+        }
     }
 
     #[test]

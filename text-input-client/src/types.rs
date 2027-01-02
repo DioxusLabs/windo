@@ -281,6 +281,17 @@ pub struct TextInputTraits {
     pub read_only: bool,
 }
 
+impl TextInputTraits {
+    /// Whether the content is a secret: a password or a PIN.
+    ///
+    /// Adapters give input methods no text of such a field, neither around the caret nor selected
+    /// nor by range: an input method may store it or send it elsewhere. Say that there is none
+    /// rather than nothing at all, so that an input method drops what it knew of another field.
+    pub const fn is_secret(&self) -> bool {
+        matches!(self.purpose, Purpose::Password | Purpose::Pin)
+    }
+}
+
 impl Default for TextInputTraits {
     fn default() -> Self {
         Self {
@@ -325,6 +336,17 @@ impl TextChange {
             range: start..start + removed.len(),
             new_len: inserted.len(),
             utf16_delta: utf16(inserted) - utf16(removed),
+        }
+    }
+
+    /// The length after this change of a document that was `len` bytes long, if that is known and
+    /// possible.
+    pub(crate) fn new_document_len(&self, len: usize) -> Option<usize> {
+        match self {
+            Self::Replaced { range, new_len, .. } => {
+                len.checked_sub(range.len())?.checked_add(*new_len)
+            },
+            Self::Everything => None,
         }
     }
 
@@ -373,6 +395,10 @@ pub enum TextInputUpdate {
     /// The system has a different document to work with: another text field got focus, none has
     /// focus any more, or the content was replaced by something unrelated. The input method
     /// discards all its state, which the user can notice, so this is not for edits.
+    ///
+    /// Report it right when that happens: what the input method asked for until then is not
+    /// applied to the other document. End the composition of a document that is left first, since
+    /// the input method no longer can.
     Reset,
 }
 
@@ -380,6 +406,11 @@ pub enum TextInputUpdate {
 /// an [`UpdateSink`] typically ends in it.
 ///
 /// Reports are merged as they come in, so this stays small without being drained.
+///
+/// It also tells work for one document from work for the next. An adapter that can't carry out a
+/// request of the input method at once (the application is busy, or it came from another thread)
+/// keeps [`generation`](Self::generation) or [`revision`](Self::revision) with it, and drops it if
+/// that is a different one when its turn comes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PendingUpdates {
@@ -395,6 +426,8 @@ pub struct PendingUpdates {
     pub traits: bool,
     /// [`TextInputUpdate::Reset`] was reported, which makes what came before it irrelevant.
     pub reset: bool,
+    generation: u64,
+    revision: u64,
 }
 
 impl PendingUpdates {
@@ -402,10 +435,29 @@ impl PendingUpdates {
         Self::default()
     }
 
+    /// A number that is another one after every [`TextInputUpdate::Reset`], from the moment that is
+    /// recorded. [`take`](Self::take) does not change it.
+    ///
+    /// It identifies the document that an input connection, or an edit at the caret, is for.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// A number that is another one after every change to the text and every
+    /// [`TextInputUpdate::Reset`], from the moment that is recorded. [`take`](Self::take) does not
+    /// change it.
+    ///
+    /// It identifies the text that offsets are for, such as those in an edit of a given range. The
+    /// edits of the input method itself change it too.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Record a change.
     pub fn push(&mut self, update: TextInputUpdate) {
         match update {
             TextInputUpdate::TextChanged(change) => {
+                self.revision += 1;
                 self.text = Some(match &self.text {
                     Some(text) => text.then(&change),
                     None => change,
@@ -415,18 +467,28 @@ impl PendingUpdates {
             TextInputUpdate::CompositionChanged => self.composition = true,
             TextInputUpdate::LayoutChanged => self.layout = true,
             TextInputUpdate::TraitsChanged => self.traits = true,
-            TextInputUpdate::Reset => *self = Self { reset: true, ..Self::default() },
+            TextInputUpdate::Reset => {
+                *self = Self {
+                    reset: true,
+                    generation: self.generation + 1,
+                    revision: self.revision + 1,
+                    ..Self::default()
+                };
+            },
         }
     }
 
-    /// Record everything in `later`, which was reported after what is recorded here.
+    /// Record everything in `later`, which was reported after what was [taken](Self::take) here.
     pub fn append(&mut self, later: Self) {
+        self.generation = self.generation.max(later.generation);
+        self.revision = self.revision.max(later.revision);
         if later.reset {
-            *self = later;
+            let (generation, revision) = (self.generation, self.revision);
+            *self = Self { generation, revision, ..later };
             return;
         }
         if let Some(change) = later.text {
-            self.push(TextInputUpdate::TextChanged(change));
+            self.text = Some(self.text.as_ref().map_or(change.clone(), |text| text.then(&change)));
         }
         self.selection |= later.selection;
         self.composition |= later.composition;
@@ -436,11 +498,22 @@ impl PendingUpdates {
 
     /// Take what was recorded, leaving nothing.
     pub fn take(&mut self) -> Self {
-        std::mem::take(self)
+        let (generation, revision) = (self.generation, self.revision);
+        std::mem::replace(self, Self { generation, revision, ..Self::default() })
     }
 
     pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+        let Self {
+            text,
+            selection,
+            composition,
+            layout,
+            traits,
+            reset,
+            generation: _,
+            revision: _,
+        } = self;
+        text.is_none() && !(*selection || *composition || *layout || *traits || *reset)
     }
 
     /// Drop the reports that `edit`, which the input method asked for, accounts for. Returns
@@ -452,12 +525,25 @@ impl PendingUpdates {
     /// - After `true`, it is relative to the document *after* the edit, which is what an input
     ///   method expects that goes on as if its edit was made.
     /// - After `false`, it is relative to the document *before* the edit. The document refused the
-    ///   edit, or filtered or reformatted the text, or there is another document now. Tell the
-    ///   input method that the edit failed and pass on what remains, or if it can't be told that,
-    ///   restart it.
+    ///   edit, or part of it, or filtered or reformatted the text, or there is another document
+    ///   now. Tell the input method that the edit failed and pass on what remains, or if it can't
+    ///   be told that, restart it, also when nothing remains.
+    ///
+    /// If the reports can't be right, because the length of the document is another one than they
+    /// add up to, [`TextChange::Everything`] takes their place.
     #[must_use]
     pub fn acknowledge(&mut self, edit: &Edit, client: &dyn TextInputClient) -> bool {
-        if self.reset || !edit.accepted {
+        if self.reset {
+            return false;
+        }
+        let new_len = match &self.text {
+            None => Some(edit.old_len),
+            Some(change) => change.new_document_len(edit.old_len),
+        };
+        if new_len != Some(client.len()) {
+            self.text = Some(TextChange::Everything);
+        }
+        if !edit.accepted {
             return false;
         }
         if let Some(asked) = &edit.text {
@@ -509,7 +595,13 @@ fn is_as_asked(
 pub struct Edit {
     /// What [`TextInputClient::replace`] returned: `false` if the document did not change the text
     /// as asked. It has its own selection and composition then, not the ones below.
+    ///
+    /// That does not mean that nothing changed: the document can have inserted something else, or
+    /// have done one of the two deletions of
+    /// [`delete_surrounding`](crate::TextInputClientExt::delete_surrounding).
     pub accepted: bool,
+    /// The length of the document before the edit.
+    pub(crate) old_len: usize,
     pub text: Option<TextChange>,
     /// The text that is in the changed range after the edit.
     pub inserted: String,

@@ -223,13 +223,18 @@ impl Ime {
         let _ = self.create_context(window, allowed);
     }
 
+    /// Drop what is being composed. Sends [`ImeEvent::Enabled`] after it, also without an input
+    /// method, to tell what comes after the reset from what was still queued.
     pub fn reset(&mut self, window: ffi::Window) {
-        if self.is_destroyed() {
-            return;
-        }
-        if let Some(Some(context)) = self.inner.contexts.get(&window) {
+        if !self.is_destroyed()
+            && let Some(Some(context)) = self.inner.contexts.get(&window)
+        {
             context.reset(&self.xconn);
         }
+        self.inner
+            .event_sender
+            .send((window, ImeEvent::Enabled))
+            .expect("Failed to send enabled event");
     }
 
     pub fn is_ime_allowed(&self, window: ffi::Window) -> bool {

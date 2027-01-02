@@ -365,6 +365,12 @@ pub trait ApplicationHandler {
     /// then text input does not turn on or off. There is no need to report it for a new window or
     /// from [`WindowEvent::Focused`]: the system looks again after those by itself.
     ///
+    /// Report it in the same callback in which the answer changes. What the input method asked for
+    /// before that is dropped, and what it asks for afterwards is for the new document. An
+    /// application that moves focus away from a document that has a composition ends that first,
+    /// with [`finish_composition`] or [`cancel_composition`]: the input method no longer can. When
+    /// the window gains or loses focus, the system finishes it before it sends the event.
+    ///
     /// While there is a document, [`WindowEvent::Ime`] is not sent for the window. See
     /// [`text_input`](crate::text_input) for an overview and for what each platform supports.
     ///
@@ -401,9 +407,12 @@ pub trait ApplicationHandler {
     ///
     /// The system can call into the document while the application is in one of its other
     /// callbacks, for instance when that runs a modal dialog or a drag. The document is out of
-    /// reach then. Backends apply such edits once the callback has returned; to questions they
-    /// answer as if there were no document.
+    /// reach then. Backends apply such edits once the callback has returned, unless there is
+    /// another document by then, or the edit is of a given range and the text has changed; to
+    /// questions they answer as if there were no document.
     ///
+    /// [`cancel_composition`]: crate::text_input::text_input_client::TextInputClientExt::cancel_composition
+    /// [`finish_composition`]: crate::text_input::text_input_client::TextInputClientExt::finish_composition
     /// [`TextInputUpdate::Reset`]: crate::text_input::TextInputUpdate::Reset
     /// [`Window::text_input_changed`]: crate::window::Window::text_input_changed
     fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {

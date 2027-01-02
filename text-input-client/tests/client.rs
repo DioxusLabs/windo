@@ -594,6 +594,85 @@ fn a_refused_edit_moves_nothing() {
 }
 
 #[test]
+fn targets_are_normalized_once() {
+    // Inside "日".
+    let (mut doc, pending) = tracked("日ab");
+    pending.lock().unwrap().take();
+    let edit = doc.compose_in(1..3, "x", None);
+    assert_eq!((doc.as_str(), doc.composition()), ("xab", Some(0..1)));
+    assert_eq!(doc.selection(), Selection::caret(1));
+    assert!(pending.lock().unwrap().acknowledge(&edit, &doc));
+
+    // Reversed, and a cursor inside a `char`.
+    let (mut doc, pending) = tracked("abcd");
+    #[allow(clippy::reversed_empty_ranges)]
+    let edit = doc.compose_in(3..1, "日本", Some(4..100));
+    assert_eq!((doc.as_str(), doc.composition()), ("a日本bcd", Some(1..7)));
+    assert_eq!(doc.selection(), Selection::new(4, 7));
+    assert!(pending.lock().unwrap().acknowledge(&edit, &doc));
+}
+
+#[test]
+fn utf16_limits_do_not_include_half_a_surrogate_pair() {
+    let mut doc = SimpleDocument::new("a😀😀b");
+    doc.set_selection(Selection::caret(5));
+    for (max, before, after) in [(0, "", ""), (1, "", ""), (2, "😀", "😀"), (3, "a😀", "😀b")]
+    {
+        assert_eq!(doc.text_before_selection_utf16(max), before);
+        assert_eq!(doc.text_after_selection_utf16(max), after);
+    }
+    doc.delete_surrounding_utf16(1, 1);
+    assert_eq!(doc.as_str(), "a😀😀b");
+    doc.delete_surrounding_utf16(2, 3);
+    assert_eq!(doc.as_str(), "a");
+}
+
+#[test]
+fn wrong_reports_are_not_passed_on() {
+    // The document deleted more than it was asked to and says it did not.
+    let edit = SimpleDocument::new("abc").commit_in(1..2, "");
+    let doc = SimpleDocument::new("c");
+    let mut pending = PendingUpdates::new();
+    pending.push(TextInputUpdate::TextChanged(TextChange::new(1, "b", "")));
+    assert!(!pending.acknowledge(&edit, &doc));
+    assert_eq!(pending.text, Some(TextChange::Everything));
+
+    // An anchor that got that report notices too.
+    let mut anchor = Utf16Anchor::new();
+    anchor.to_utf16(&SimpleDocument::new("日本語"), 9);
+    anchor.update(&TextInputUpdate::TextChanged(TextChange::new(3, "本", "")));
+    assert_eq!(anchor.to_utf16(&SimpleDocument::new("abcdefgh"), 7), 7);
+}
+
+#[test]
+fn generations_and_revisions() {
+    let (mut doc, pending) = tracked("");
+    let numbers = || {
+        let pending = pending.lock().unwrap();
+        (pending.generation(), pending.revision())
+    };
+    let first = numbers();
+    doc.notify(TextInputUpdate::LayoutChanged);
+    assert_eq!(numbers(), first);
+    doc.commit_text("a");
+    let second = numbers();
+    assert!(second.0 == first.0 && second.1 != first.1);
+    doc.notify(TextInputUpdate::Reset);
+    let third = numbers();
+    assert!(third.0 != second.0 && third.1 != second.1);
+
+    // Taking the reports, and putting them back before later ones, does not go back.
+    let mut taken = pending.lock().unwrap().take();
+    assert_eq!(numbers(), third);
+    assert!(pending.lock().unwrap().is_empty());
+    doc.notify(TextInputUpdate::Reset);
+    let fourth = numbers();
+    taken.append(pending.lock().unwrap().take());
+    assert_eq!((taken.generation(), taken.revision()), fourth);
+    assert_ne!(fourth.0, third.0);
+}
+
+#[test]
 fn a_stale_utf16_anchor_does_not_panic() {
     let mut anchor = Utf16Anchor::new();
     let long = SimpleDocument::new("a".repeat(100));

@@ -1539,7 +1539,8 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     /// input.
     ///
     /// The keyboard stays away until [`show_keyboard`](Self::show_keyboard) is called,
-    /// [`TextInputUpdate::Reset`] is reported, or the window gets focus again.
+    /// [`TextInputUpdate::Reset`] is reported, or the window gets focus again. To keep it away
+    /// from the start for another document, call this after reporting the `Reset`.
     ///
     /// Like `show_keyboard`, this only records the request.
     fn hide_keyboard(&self);
