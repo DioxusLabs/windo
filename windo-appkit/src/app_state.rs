@@ -12,16 +12,17 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningAppli
 use objc2_foundation::NSNotification;
 use windo_common::core_foundation::{EventLoopProxy, MainRunLoop};
 use windo_common::event_handler::EventHandler;
-use windo_common::text_input::TextInputRegistry;
 use windo_core::application::ApplicationHandler;
 use windo_core::event::{StartCause, WindowEvent};
 use windo_core::event_loop::ControlFlow;
+use windo_core::text_input::TextInputClient;
 use windo_core::window::WindowId;
 
 use super::event_loop::{ActiveEventLoop, notify_windows_of_exit, stop_app_immediately};
 use super::menu;
 use super::observer::EventLoopWaker;
 use crate::data_transfer::DataTransferState;
+use crate::text_input::{InputMethodEdit, Reports, WindowTextInput};
 use crate::window_delegate::WindowDelegate;
 
 #[derive(Debug)]
@@ -50,7 +51,7 @@ pub(super) struct AppState {
     wait_timeout: Cell<Option<Instant>>,
     pending_redraw: RefCell<Vec<WindowId>>,
     windows: RefCell<HashMap<WindowId, MainThreadBound<Weak<WindowDelegate>>>>,
-    text_input: TextInputRegistry,
+    text_input: RefCell<Vec<Rc<WindowTextInput>>>,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -115,15 +116,16 @@ impl AppState {
         self.windows.borrow_mut().get(&id)?.get_on_main(move |delegate| delegate.load().map(func))
     }
 
-    /// Serves [`ApplicationHandler::text_input`].
-    pub fn text_input(&self) -> &TextInputRegistry {
-        &self.text_input
-    }
-
-    pub fn register_window(&self, window: &Retained<WindowDelegate>, mtm: MainThreadMarker) {
+    pub fn register_window(
+        &self,
+        window: &Retained<WindowDelegate>,
+        text_input: Reports,
+        mtm: MainThreadMarker,
+    ) {
         let id = window.id();
         let window_downgraded = Weak::from_retained(window);
         self.windows.borrow_mut().insert(id, MainThreadBound::new(window_downgraded, mtm));
+        self.text_input.borrow_mut().push(Rc::new(WindowTextInput::new(id, text_input)));
     }
 
     // NOTE: This notification will, globally, only be emitted once,
@@ -328,7 +330,79 @@ impl AppState {
         callback: impl FnOnce(&mut dyn ApplicationHandler, &ActiveEventLoop),
     ) {
         let event_loop = ActiveEventLoop { app_state: Rc::clone(self), mtm: self.mtm };
-        self.event_handler.handle(|app| callback(app, &event_loop));
+        let mut changes = Vec::new();
+        self.event_handler.handle(|app| {
+            callback(app, &event_loop);
+            for text_input in self.text_inputs() {
+                changes.extend(text_input.poll(app).map(|change| (text_input.id(), change)));
+            }
+        });
+
+        // The views are told once the handler is free again, since the input context may call
+        // back into the document.
+        for (id, change) in changes {
+            let delegate = self.windows.borrow().get(&id).and_then(|w| w.get(self.mtm).load());
+            if let Some(delegate) = delegate {
+                delegate.view().text_input_changed(change);
+            }
+        }
+    }
+
+    fn text_inputs(&self) -> Vec<Rc<WindowTextInput>> {
+        let mut text_inputs = self.text_input.borrow_mut();
+        text_inputs.retain(|text_input| text_input.is_alive());
+        text_inputs.clone()
+    }
+
+    fn text_input(&self, window_id: WindowId) -> Option<Rc<WindowTextInput>> {
+        self.text_input.borrow().iter().find(|text_input| text_input.id() == window_id).cloned()
+    }
+
+    /// Run `callback` on the window's text input document.
+    ///
+    /// Returns `None` if the window has no document, or if the handler is in use: the system
+    /// asked for the document from within one of the application's callbacks.
+    pub fn with_text_input<R>(
+        &self,
+        window_id: WindowId,
+        callback: impl FnOnce(&mut dyn TextInputClient, &Reports) -> R,
+    ) -> Option<R> {
+        let text_input = self.text_input(window_id)?;
+        self.event_handler.try_handle(|app| text_input.with_client(app, callback)).flatten()
+    }
+
+    /// Let the input method edit the window's text input document. If the handler is in use this
+    /// happens when the callback that is running returns.
+    pub fn edit_text_input(&self, window_id: WindowId, edit: InputMethodEdit) {
+        let Some(text_input) = self.text_input(window_id) else {
+            return;
+        };
+        if self.event_handler.in_use() {
+            text_input.queue_edit(edit);
+        } else {
+            self.event_handler.try_handle(|app| text_input.edit(app, edit));
+        }
+    }
+
+    /// Send [`WindowEvent::Focused`], which can change whether there is a text input document.
+    pub fn focus_changed(self: &Rc<Self>, window_id: WindowId, focused: bool) {
+        let this = Rc::clone(self);
+        self.maybe_queue_with_handler(move |app, event_loop| {
+            if let Some(text_input) = this.text_input(window_id) {
+                text_input.focus_changed(app);
+            }
+            app.window_event(event_loop, window_id, WindowEvent::Focused(focused));
+        });
+    }
+
+    /// Changes when the window gets another text input document.
+    pub fn text_input_generation(&self, window_id: WindowId) -> Option<u64> {
+        self.text_input(window_id).map(|text_input| text_input.generation())
+    }
+
+    /// Whether the input method is composing text in the window's document, as far as it knows.
+    pub fn text_input_composing(&self, window_id: WindowId) -> bool {
+        self.text_input(window_id).is_some_and(|text_input| text_input.composing())
     }
 
     /// dispatch `NewEvents(Init)` + `Resumed`

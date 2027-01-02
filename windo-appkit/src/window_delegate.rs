@@ -227,7 +227,7 @@ define_class!(
             let _entered = debug_span!("windowDidBecomeKey:").entered();
             // TODO: center the cursor if the window had mouse grab when it
             // lost focus
-            self.queue_event(WindowEvent::Focused(true));
+            self.ivars().app_state.focus_changed(self.id(), true);
         }
 
         #[unsafe(method(windowDidResignKey:))]
@@ -242,7 +242,7 @@ define_class!(
             // a synthetic ModifiersChanged event when we lose focus.
             self.view().reset_modifiers();
 
-            self.queue_event(WindowEvent::Focused(false));
+            self.ivars().app_state.focus_changed(self.id(), false);
         }
 
         /// Invoked when before enter fullscreen
@@ -2159,6 +2159,10 @@ impl WindowDelegate {
     }
 
     pub fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
+        // The input method's state is that of the application's text input document.
+        if self.view().text_input_active() {
+            return Ok(());
+        }
         let current_caps = self.view().ime_capabilities();
         let request_data = match request {
             ImeRequest::Enable(enable) => {
