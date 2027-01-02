@@ -75,6 +75,7 @@ use crate::icon::{IconType, WinCursor};
 use crate::ime::ImeContext;
 use crate::keyboard::KeyEventBuilder;
 use crate::monitor::MonitorHandle;
+use crate::text_input::Reports;
 use crate::window_state::{CursorFlags, SavedWindow, WindowFlags, WindowState};
 use crate::{
     BackdropType, Color, CornerPreference, SelectedCursor, WinIcon, WindowAttributesWindows,
@@ -108,8 +109,16 @@ pub struct Window {
     // The events loop proxy.
     thread_executor: event_loop::EventLoopThreadExecutor,
 
-    /// Serves `ApplicationHandler::text_input` for this window.
-    text_input: Arc<WindowTextInput>,
+    text_input: TextInput,
+}
+
+/// How `ApplicationHandler::text_input` is served for a window.
+#[derive(Debug)]
+enum TextInput {
+    /// The system works on the document.
+    System(Reports),
+    /// `Ime` events and requests are translated to it.
+    Ime(Arc<WindowTextInput>),
 }
 
 impl Window {
@@ -1223,19 +1232,36 @@ impl CoreWindow for Window {
     }
 
     fn show_keyboard(&self) {
-        self.text_input.show_keyboard();
+        // The system shows the touch keyboard by itself when the document gets focus.
+        if let TextInput::Ime(text_input) = &self.text_input {
+            text_input.show_keyboard();
+        }
     }
 
     fn hide_keyboard(&self) {
-        self.text_input.hide_keyboard();
+        if let TextInput::Ime(text_input) = &self.text_input {
+            text_input.hide_keyboard();
+        }
     }
 
     fn text_input_changed(&self, update: TextInputUpdate) {
-        self.text_input.text_input_changed(update);
+        match &self.text_input {
+            // The system is told after the handler callback that is running, since it may call
+            // back into the document.
+            TextInput::System(reports) => reports.push(update),
+            TextInput::Ime(text_input) => text_input.text_input_changed(update),
+        }
     }
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        self.text_input.request_ime_update(request)
+        match &self.text_input {
+            // The input method's state is that of the document.
+            TextInput::System(reports) if reports.is_active() => Ok(()),
+            TextInput::System(_) => {
+                request_ime_update(self.window, &self.window_state, &self.thread_executor, request)
+            },
+            TextInput::Ime(text_input) => text_input.request_ime_update(request),
+        }
     }
 
     fn request_user_attention(&self, request_type: Option<UserAttentionType>) {
@@ -1568,12 +1594,16 @@ impl InitData<'_> {
         window_state.lock().unwrap().modal_owner = self.modal_owner.map(|owner| owner as isize);
 
         let window = SyncWindowHandle(window);
-        let text_input =
-            self.runner.text_input.register(WindowId::from_raw(window.hwnd() as usize), {
-                let window_state = window_state.clone();
-                let thread_executor = self.runner.create_thread_executor();
-                move |request| request_ime_update(window, &window_state, &thread_executor, request)
-            });
+        let id = WindowId::from_raw(window.hwnd() as usize);
+        let text_input = if self.runner.text_input().is_available() {
+            TextInput::System(self.runner.text_input().add(id))
+        } else {
+            let window_state = window_state.clone();
+            let thread_executor = self.runner.create_thread_executor();
+            let request =
+                move |request| request_ime_update(window, &window_state, &thread_executor, request);
+            TextInput::Ime(self.runner.ime_text_input.register(id, request))
+        };
 
         Window {
             window,
