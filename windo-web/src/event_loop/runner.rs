@@ -136,6 +136,11 @@ impl Runner {
         match event {
             Event::NewEvents(cause) => self.app.new_events(&self.event_loop, cause),
             Event::WindowEvent { window_id, event } => {
+                if let WindowEvent::Focused(_) = event
+                    && let Some(canvas) = runner.canvas(window_id)
+                {
+                    canvas.text_input.focus_changed(&mut *self.app, window_id);
+                }
                 self.app.window_event(&self.event_loop, window_id, event)
             },
             Event::ScaleChange { canvas, size, scale } => {
@@ -656,6 +661,7 @@ impl Shared {
         match *self.0.runner.borrow_mut() {
             RunnerEnum::Running(ref mut runner) => {
                 runner.handle_single_event(self, event);
+                self.poll_text_input(runner);
             },
             // If an event is being handled without a runner somehow, add it to the event queue so
             // it will eventually be processed
@@ -694,6 +700,32 @@ impl Shared {
                 self.handle_event(event);
             }
         }
+    }
+
+    // Let the browser know what the application did to the document of each window.
+    fn poll_text_input(&self, runner: &mut Runner) {
+        let canvases: Vec<_> = (self.0.all_canvases.borrow().iter())
+            .filter_map(|(id, canvas, _)| Some((*id, canvas.upgrade()?)))
+            .collect();
+        for (id, canvas) in canvases {
+            canvas.text_input.poll(&mut *runner.app, id, canvas.has_focus.get());
+        }
+    }
+
+    fn canvas(&self, id: WindowId) -> Option<Rc<backend::Canvas>> {
+        let canvases = self.0.all_canvases.borrow();
+        canvases.iter().find(|(canvas, ..)| *canvas == id)?.1.upgrade()
+    }
+
+    /// Run `callback` on the handler, unless it is in use.
+    pub(crate) fn try_with_app(&self, callback: impl FnOnce(&mut dyn ApplicationHandler)) -> bool {
+        let Ok(mut runner) = self.0.runner.try_borrow_mut() else {
+            return false;
+        };
+        if let RunnerEnum::Running(runner) = &mut *runner {
+            callback(&mut *runner.app);
+        }
+        true
     }
 
     // Apply the new ControlFlow that has been selected by the user

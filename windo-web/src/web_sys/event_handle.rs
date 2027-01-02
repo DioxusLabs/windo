@@ -3,7 +3,7 @@ use wasm_bindgen::prelude::Closure;
 use web_sys::EventTarget;
 
 pub struct EventListenerHandle<T: ?Sized> {
-    target: EventTarget,
+    targets: Vec<EventTarget>,
     event_type: &'static str,
     listener: Closure<T>,
 }
@@ -13,26 +13,40 @@ impl<T: ?Sized> EventListenerHandle<T> {
     where
         U: Into<EventTarget>,
     {
+        EventListenerHandle { targets: Vec::new(), event_type, listener }.and_target(target)
+    }
+
+    /// Listen to the event on another target too.
+    pub fn and_target<U>(mut self, target: U) -> Self
+    where
+        U: Into<EventTarget>,
+    {
         let target = target.into();
         target
-            .add_event_listener_with_callback(event_type, listener.as_ref().unchecked_ref())
+            .add_event_listener_with_callback(
+                self.event_type,
+                self.listener.as_ref().unchecked_ref(),
+            )
             .expect("Failed to add event listener");
-        EventListenerHandle { target, event_type, listener }
+        self.targets.push(target);
+        self
     }
 }
 
 impl<T: ?Sized> Drop for EventListenerHandle<T> {
     fn drop(&mut self) {
-        self.target
-            .remove_event_listener_with_callback(
-                self.event_type,
-                self.listener.as_ref().unchecked_ref(),
-            )
-            .unwrap_or_else(|e| {
-                web_sys::console::error_2(
-                    &format!("Error removing event listener {}", self.event_type).into(),
-                    &e,
+        for target in &self.targets {
+            target
+                .remove_event_listener_with_callback(
+                    self.event_type,
+                    self.listener.as_ref().unchecked_ref(),
                 )
-            });
+                .unwrap_or_else(|e| {
+                    web_sys::console::error_2(
+                        &format!("Error removing event listener {}", self.event_type).into(),
+                        &e,
+                    )
+                });
+        }
     }
 }

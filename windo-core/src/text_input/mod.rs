@@ -14,9 +14,10 @@
 //! document keeps focus with [`Window::hide_keyboard`] and [`Window::show_keyboard`], and is told
 //! of it with [`WindowEvent::KeyboardVisibilityChanged`].
 //!
-//! On macOS the system reads and edits the document directly. The other backends with an input
-//! method interface translate between the two models. The translation is also available as plain
-//! functions ([`apply_ime_event`], [`ime_request_data`], [`action_for_key`], [`apply_key_event`]).
+//! On macOS the system reads and edits the document directly, and on Web the browser edits a copy
+//! that is kept equal to it. The other backends with an input method interface translate between
+//! the two models. The translation is also available as plain functions ([`apply_ime_event`],
+//! [`ime_request_data`], [`action_for_key`], [`apply_key_event`]).
 //!
 //! ## Platform-specific
 //!
@@ -29,8 +30,15 @@
 //!   input method, so `hide_keyboard` and `show_keyboard` disable and enable it. These backends
 //!   send typed text as `KeyboardInput` events and no `Ime` events, so the application has to apply
 //!   it itself, for example with [`apply_key_event`].
-//! - **Web / Orbital:** Unsupported.
+//! - **Web:** the copy is in an [`EditContext`] on the canvas or, in browsers without one, in a
+//!   hidden `<textarea>` next to it that takes the focus. As on macOS, keys that type text are not
+//!   reported as `KeyboardInput` events. Text input is off while the document is read-only. The
+//!   copy of a [secret](text_input_client::TextInputTraits::is_secret) document only has the text
+//!   being composed. The browser may only show the on-screen keyboard in response to the user
+//!   touching the page.
+//! - **Orbital:** Unsupported.
 //!
+//! [`EditContext`]: https://developer.mozilla.org/en-US/docs/Web/API/EditContext
 //! [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input
 //! [`Window::hide_keyboard`]: crate::window::Window::hide_keyboard
 //! [`Window::request_ime_update`]: crate::window::Window::request_ime_update

@@ -76,7 +76,12 @@ impl ActiveEventLoop {
         let runner = self.runner.clone();
         let has_focus = canvas.has_focus.clone();
         let modifiers = self.modifiers.clone();
-        canvas.on_blur(move || {
+        let text_input = canvas.text_input.clone();
+        canvas.on_blur(move |internal| {
+            if internal {
+                return;
+            }
+            text_input.forget_keys();
             has_focus.set(false);
 
             let clear_modifiers = (!modifiers.get().is_empty()).then(|| {
@@ -95,12 +100,39 @@ impl ActiveEventLoop {
 
         let runner = self.runner.clone();
         let has_focus = canvas.has_focus.clone();
-        canvas.on_focus(move || {
+        canvas.on_focus(move |internal| {
             if !has_focus.replace(true) {
                 runner.send_event(Event::WindowEvent {
                     window_id,
                     event: WindowEvent::Focused(true),
                 });
+            } else if internal {
+                // Text input may have to take the focus back from the canvas.
+                runner.send_events([]);
+            }
+        });
+
+        let runner = self.runner.clone();
+        let text_input = canvas.text_input.clone();
+        canvas.on_touch_end(move || {
+            if text_input.is_active() {
+                runner.send_events([]);
+            }
+        });
+
+        let runner = self.runner.weak();
+        let text_input = Rc::downgrade(&canvas.text_input);
+        canvas.text_input.set_handler(move |event| {
+            let (Some(runner), Some(text_input)) = (runner.upgrade(), text_input.upgrade()) else {
+                return;
+            };
+            if text_input.is_restarting() {
+                return;
+            }
+            // The browser also edits the text if the application moves the focus away.
+            text_input.queue(event);
+            if runner.try_with_app(|app| text_input.handle_queued(app, window_id)) {
+                runner.send_events([]);
             }
         });
 
@@ -124,7 +156,8 @@ impl ActiveEventLoop {
         let runner = self.runner.clone();
         let modifiers = self.modifiers.clone();
         canvas.on_keyboard_press(
-            move |physical_key,
+            move |report,
+                  physical_key,
                   logical_key,
                   text,
                   location,
@@ -139,34 +172,35 @@ impl ActiveEventLoop {
                     }
                 });
 
-                runner.send_events(
-                    iter::once(Event::WindowEvent {
-                        window_id,
-                        event: WindowEvent::KeyboardInput {
-                            device_id: None,
-                            event_time,
-                            event: KeyEvent {
-                                physical_key,
-                                logical_key: logical_key.clone(),
-                                text: text.clone(),
-                                location,
-                                state: ElementState::Pressed,
-                                repeat,
-                                text_with_all_modifiers: text,
-                                key_without_modifiers: logical_key,
-                            },
-                            is_synthetic: false,
+                let key_event = report.then(|| Event::WindowEvent {
+                    window_id,
+                    event: WindowEvent::KeyboardInput {
+                        device_id: None,
+                        event_time,
+                        event: KeyEvent {
+                            physical_key,
+                            logical_key: logical_key.clone(),
+                            text: text.clone(),
+                            location,
+                            state: ElementState::Pressed,
+                            repeat,
+                            text_with_all_modifiers: text,
+                            key_without_modifiers: logical_key,
                         },
-                    })
-                    .chain(modifiers_changed),
-                );
+                        is_synthetic: false,
+                    },
+                });
+                if report || modifiers_changed.is_some() {
+                    runner.send_events(key_event.into_iter().chain(modifiers_changed));
+                }
             },
         );
 
         let runner = self.runner.clone();
         let modifiers = self.modifiers.clone();
         canvas.on_keyboard_release(
-            move |physical_key,
+            move |report,
+                  physical_key,
                   logical_key,
                   text,
                   location,
@@ -181,27 +215,27 @@ impl ActiveEventLoop {
                     }
                 });
 
-                runner.send_events(
-                    iter::once(Event::WindowEvent {
-                        window_id,
-                        event: WindowEvent::KeyboardInput {
-                            device_id: None,
-                            event_time,
-                            event: KeyEvent {
-                                physical_key,
-                                logical_key: logical_key.clone(),
-                                text: text.clone(),
-                                location,
-                                state: ElementState::Released,
-                                repeat,
-                                text_with_all_modifiers: text,
-                                key_without_modifiers: logical_key,
-                            },
-                            is_synthetic: false,
+                let key_event = report.then(|| Event::WindowEvent {
+                    window_id,
+                    event: WindowEvent::KeyboardInput {
+                        device_id: None,
+                        event_time,
+                        event: KeyEvent {
+                            physical_key,
+                            logical_key: logical_key.clone(),
+                            text: text.clone(),
+                            location,
+                            state: ElementState::Released,
+                            repeat,
+                            text_with_all_modifiers: text,
+                            key_without_modifiers: logical_key,
                         },
-                    })
-                    .chain(modifiers_changed),
-                )
+                        is_synthetic: false,
+                    },
+                });
+                if report || modifiers_changed.is_some() {
+                    runner.send_events(key_event.into_iter().chain(modifiers_changed));
+                }
             },
         );
 

@@ -323,19 +323,26 @@ impl RootWindow for Window {
         None
     }
 
-    fn show_keyboard(&self) {}
+    fn show_keyboard(&self) {
+        self.inner.dispatch(|inner| inner.canvas.text_input.set_keyboard_visible(true))
+    }
 
-    fn hide_keyboard(&self) {}
+    fn hide_keyboard(&self) {
+        self.inner.dispatch(|inner| inner.canvas.text_input.set_keyboard_visible(false))
+    }
 
-    fn text_input_changed(&self, _: TextInputUpdate) {}
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.inner.dispatch(move |inner| inner.canvas.text_input.push_update(update))
+    }
 
     fn request_ime_update(&self, _: windo_core::window::ImeRequest) -> Result<(), ImeRequestError> {
-        Err(ImeRequestError::NotSupported)
+        let active = self.inner.queue(|inner| inner.canvas.text_input.is_active());
+        if active { Ok(()) } else { Err(ImeRequestError::NotSupported) }
     }
 
     fn focus_window(&self) {
         self.inner.dispatch(|inner| {
-            let _ = inner.canvas.raw().focus();
+            inner.canvas.text_input.focus_canvas();
         })
     }
 
@@ -468,6 +475,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        self.canvas.text_input.stop();
         if let Some(destroy_fn) = self.destroy_fn.take() {
             destroy_fn();
         }
