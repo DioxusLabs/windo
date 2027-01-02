@@ -7,18 +7,16 @@ use dpi::{PhysicalInsets, PhysicalSize, Position, Size};
 use sctk::shell::WaylandSurface;
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_display::WlDisplay;
-use windo_common::text_input::WindowTextInput;
 use windo_core::cursor::Cursor;
 use windo_core::error::RequestError;
-use windo_core::event::Ime;
+use windo_core::event::{Ime, WindowEvent};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
     Theme, UserAttentionType, WindowId, WindowLevel,
 };
 
-use crate::event_loop::ActiveEventLoop;
-use crate::event_loop::sink::EventSink;
 use crate::window::Handles;
 use crate::window::state::WindowState;
 
@@ -39,42 +37,11 @@ pub(crate) struct WindowCommon {
     /// The wayland display used solely for raw window handle.
     pub(crate) display: WlDisplay,
 
-    /// Serves `ApplicationHandler::text_input` for this window.
-    pub(crate) text_input: Arc<WindowTextInput>,
-
     /// Common handles like queue, window requests, monitors and so on
     pub(crate) handles: Handles,
 }
 
 impl WindowCommon {
-    /// Registers the text input of a window that is being created.
-    pub(crate) fn register_text_input(
-        event_loop: &ActiveEventLoop,
-        events_sink: &Arc<Mutex<EventSink>>,
-        window_id: WindowId,
-        state: &Arc<Mutex<WindowState>>,
-    ) -> Arc<WindowTextInput> {
-        let state = Arc::downgrade(state);
-        let events_sink = events_sink.clone();
-        let event_loop_awakener = event_loop.event_loop_awakener.clone();
-        let registry = event_loop.text_input.clone();
-        event_loop.text_input.register(window_id, move |request| {
-            let Some(state) = state.upgrade() else {
-                return Err(ImeRequestError::NotSupported);
-            };
-            let state_changed = state.lock().unwrap().request_ime_update(request)?;
-
-            if let Some(allowed) = state_changed {
-                let ime = if allowed { Ime::Enabled } else { Ime::Disabled };
-                let session = registry.session(window_id);
-                events_sink.lock().unwrap().push_ime_event(ime, window_id, session);
-                event_loop_awakener.ping();
-            }
-
-            Ok(())
-        })
-    }
-
     /// The window's `xdg_toplevel`, or [`None`] for a popup.
     pub(crate) fn xdg_toplevel(&self) -> Option<NonNull<c_void>> {
         let state = self.state.lock().unwrap();
@@ -214,7 +181,29 @@ impl WindowCommon {
 
     #[inline]
     pub(crate) fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
-        self.text_input.request_ime_update(request)
+        let state_changed = {
+            let mut state = self.state.lock().unwrap();
+            // The input method has the state of the document.
+            if state.has_text_input_document() {
+                return Ok(());
+            }
+            state.request_ime_update(request)?
+        };
+
+        if let Some(allowed) = state_changed {
+            let event = WindowEvent::Ime(if allowed { Ime::Enabled } else { Ime::Disabled });
+            self.handles.push_window_event(event, self.window_id);
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn show_keyboard(&self) {
+        self.state.lock().unwrap().document.show_keyboard = true;
+    }
+
+    pub(crate) fn text_input_changed(&self, update: TextInputUpdate) {
+        self.state.lock().unwrap().document.report(update);
     }
 
     #[inline]

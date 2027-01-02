@@ -1,4 +1,5 @@
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use dpi::{LogicalPosition, LogicalSize};
 use sctk::globals::GlobalData;
@@ -16,6 +17,7 @@ use windo_core::window::{
 };
 
 use crate::state::WinitState;
+use crate::window::state::ime::EditTarget;
 
 #[derive(Debug)]
 pub struct TextInputState {
@@ -66,7 +68,6 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
         match event {
             TextInputEvent::Enter { surface } => {
                 let window_id = crate::make_wid(&surface);
-                let session = state.text_input.session(window_id);
                 text_input_data.surface = Some(surface);
 
                 let mut window = match windows.get(&window_id) {
@@ -76,23 +77,28 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 if let Some(text_input_state) = window.text_input_state() {
                     text_input.set_state(Some(text_input_state), true);
+                    text_input.ignore_earlier_events();
                     // The input method doesn't have to reply anything, so a synthetic event
                     // carrying an empty state notifies the application about its presence.
-                    state.events_sink.push_ime_event(Ime::Enabled, window_id, session);
+                    state.events_sink.push_text_input_event(
+                        TextInputChange {
+                            events: vec![Ime::Enabled],
+                            target: window.document.target(),
+                            done: None,
+                        },
+                        window_id,
+                    );
                 }
 
                 window.text_input_entered(text_input);
             },
             TextInputEvent::Leave { surface } => {
-                text_input_data.surface = None;
-                text_input_data.last_preedit_empty = true;
+                *text_input_data = TextInputDataInner::default();
 
                 // Always issue a disable.
-                text_input.disable();
-                text_input.commit();
+                text_input.set_state(None, false);
 
                 let window_id = crate::make_wid(&surface);
-                let session = state.text_input.session(window_id);
 
                 // XXX this check is essential, because `leave` could have a
                 // reference to nil surface...
@@ -103,7 +109,14 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 window.text_input_left(text_input);
 
-                state.events_sink.push_ime_event(Ime::Disabled, window_id, session);
+                state.events_sink.push_text_input_event(
+                    TextInputChange {
+                        events: vec![Ime::Disabled],
+                        target: window.document.target(),
+                        done: None,
+                    },
+                    window_id,
+                );
             },
             TextInputEvent::PreeditString { text, cursor_begin, cursor_end } => {
                 let text = text.unwrap_or_default();
@@ -117,7 +130,6 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                 text_input_data.pending_preedit = Some(Preedit { text, cursor_begin, cursor_end })
             },
             TextInputEvent::CommitString { text } => {
-                text_input_data.pending_preedit = None;
                 text_input_data.pending_commit = text;
             },
             TextInputEvent::DeleteSurroundingText { before_length, after_length } => {
@@ -126,73 +138,24 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                     after: after_length as usize,
                 });
             },
-            TextInputEvent::Done { .. } => {
+            TextInputEvent::Done { serial } => {
+                let events = text_input_data.take_events();
+
                 let window_id = match text_input_data.surface.as_ref() {
                     Some(surface) => crate::make_wid(surface),
                     None => return,
                 };
-                let session = state.text_input.session(window_id);
 
                 // Just in case some IME sends an event for the disabled window.
-                if let Some(window) = windows.get(&window_id)
-                    && window.lock().unwrap().text_input_state().is_none()
-                {
-                    // Nor keep them for the document that it is enabled for next.
-                    text_input_data.pending_delete = None;
-                    text_input_data.pending_commit = None;
-                    text_input_data.pending_preedit = None;
-                    return;
+                let target = match windows.get(&window_id).map(|window| window.lock().unwrap()) {
+                    Some(window) if window.text_input_state().is_some() => window.document.target(),
+                    _ => return,
                 };
 
-                // The events are sent to the user separately, so
-                // CAUTION: events must always arrive in the order compatible with the application
-                // order specified by the text-input-v3 protocol:
-                //
-                // As of version 1:
-                // 1. Replace existing preedit string with the cursor.
-                // 2. Delete requested surrounding text.
-                // 3. Insert commit string with the cursor at its end.
-                // 4. Calculate surrounding text to send.
-                // 5. Insert new preedit text in cursor position.
-                // 6. Place cursor inside preedit text.
-
-                if let Some(DeleteSurroundingText { before, after }) =
-                    text_input_data.pending_delete.take()
-                {
-                    state.events_sink.push_ime_event(
-                        Ime::DeleteSurrounding { before_bytes: before, after_bytes: after },
-                        window_id,
-                        session,
-                    );
-                }
-
-                // Send `Commit`.
-                if let Some(text) = text_input_data.pending_commit.take() {
-                    text_input_data.last_preedit_empty = true;
-                    state.events_sink.push_ime_event(Ime::Commit(text), window_id, session);
-                } else if text_input_data.pending_preedit.is_none()
-                    && !text_input_data.last_preedit_empty
-                {
-                    text_input_data.last_preedit_empty = true;
-                    state.events_sink.push_ime_event(
-                        Ime::Preedit(String::new(), None),
-                        window_id,
-                        session,
-                    );
-                }
-
-                // Send preedit.
-                if let Some(preedit) = text_input_data.pending_preedit.take() {
-                    let cursor_range =
-                        preedit.cursor_begin.map(|b| (b, preedit.cursor_end.unwrap_or(b)));
-
-                    text_input_data.last_preedit_empty = false;
-                    state.events_sink.push_ime_event(
-                        Ime::Preedit(preedit.text, cursor_range),
-                        window_id,
-                        session,
-                    );
-                }
+                state.events_sink.push_text_input_event(
+                    TextInputChange { events, target, done: Some((text_input.clone(), serial)) },
+                    window_id,
+                );
             },
             _ => {},
         }
@@ -203,6 +166,62 @@ pub trait ZwpTextInputV3Ext {
     /// Applies the entire state atomically to the input method. It will skip the "enable" request
     /// if `already_enabled` is `true`.
     fn set_state(&self, state: Option<&ClientState>, send_enable: bool);
+
+    /// Drop the changes of an input method that didn't know of the last state it was sent yet.
+    fn ignore_earlier_events(&self);
+
+    /// What to do with the changes that came with a `done` event with this serial.
+    fn check_serial(&self, serial: u32) -> SerialState;
+}
+
+/// How the state of an input method relates to what it was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerialState {
+    /// It knows of the last state it was sent.
+    UpToDate,
+    /// It has yet to receive the last state.
+    Behind,
+    /// Its changes are for a text or composition that is gone, see
+    /// [`ZwpTextInputV3Ext::ignore_earlier_events`].
+    Ignored,
+}
+
+/// The number of `commit` requests, which is what serials of `done` events count.
+#[derive(Debug, Default)]
+struct Serials {
+    sent: AtomicU32,
+    /// Changes made before the input method got this one are ignored.
+    first_valid: AtomicU32,
+}
+
+impl Serials {
+    fn commit(&self) {
+        // Wraps around, like the serials do.
+        self.sent.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn ignore_earlier(&self) {
+        self.first_valid.store(self.sent.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    fn check(&self, serial: u32) -> SerialState {
+        let is_before = |other: u32| (serial.wrapping_sub(other) as i32) < 0;
+        if is_before(self.first_valid.load(Ordering::Relaxed)) {
+            SerialState::Ignored
+        } else if serial != self.sent.load(Ordering::Relaxed) {
+            SerialState::Behind
+        } else {
+            SerialState::UpToDate
+        }
+    }
+}
+
+/// Commit the state, and count that.
+fn commit(text_input: &ZwpTextInputV3) {
+    text_input.commit();
+    if let Some(data) = text_input.data::<TextInputData>() {
+        data.serials.commit();
+    }
 }
 
 impl ZwpTextInputV3Ext for ZwpTextInputV3 {
@@ -211,7 +230,7 @@ impl ZwpTextInputV3Ext for ZwpTextInputV3 {
             Some(state) => state,
             None => {
                 self.disable();
-                self.commit();
+                commit(self);
                 return;
             },
         };
@@ -241,14 +260,36 @@ impl ZwpTextInputV3Ext for ZwpTextInputV3 {
             );
         }
 
-        self.commit();
+        commit(self);
     }
+
+    fn ignore_earlier_events(&self) {
+        if let Some(data) = self.data::<TextInputData>() {
+            data.serials.ignore_earlier();
+        }
+    }
+
+    fn check_serial(&self, serial: u32) -> SerialState {
+        self.data::<TextInputData>()
+            .map_or(SerialState::UpToDate, |data| data.serials.check(serial))
+    }
+}
+
+/// What an input method did, all at once.
+#[derive(Debug)]
+pub struct TextInputChange {
+    /// In the order to apply them in.
+    pub events: Vec<Ime>,
+    pub target: EditTarget,
+    /// The text input and the serial of the `done` event they came with.
+    pub done: Option<(ZwpTextInputV3, u32)>,
 }
 
 /// The Data associated with the text input.
 #[derive(Default)]
 pub struct TextInputData {
     inner: std::sync::Mutex<TextInputDataInner>,
+    serials: Serials,
 }
 
 pub struct TextInputDataInner {
@@ -277,6 +318,48 @@ impl Default for TextInputDataInner {
             pending_delete: None,
             last_preedit_empty: true,
         }
+    }
+}
+
+impl TextInputDataInner {
+    /// Take the changes that a `done` event applies.
+    fn take_events(&mut self) -> Vec<Ime> {
+        let mut events = Vec::new();
+
+        // The order is the one specified by the text-input-v3 protocol:
+        //
+        // As of version 1:
+        // 1. Replace existing preedit string with the cursor.
+        // 2. Delete requested surrounding text.
+        // 3. Insert commit string with the cursor at its end.
+        // 4. Calculate surrounding text to send.
+        // 5. Insert new preedit text in cursor position.
+        // 6. Place cursor inside preedit text.
+
+        if let Some(DeleteSurroundingText { before, after }) = self.pending_delete.take() {
+            events.push(Ime::DeleteSurrounding { before_bytes: before, after_bytes: after });
+        }
+
+        let commit = self.pending_commit.take();
+        // Compositors also send an empty preedit together with a commit, which ended the preedit.
+        let preedit =
+            self.pending_preedit.take().filter(|p| commit.is_none() || !p.text.is_empty());
+
+        if let Some(text) = commit {
+            self.last_preedit_empty = true;
+            events.push(Ime::Commit(text));
+        } else if preedit.is_none() && !self.last_preedit_empty {
+            self.last_preedit_empty = true;
+            events.push(Ime::Preedit(String::new(), None));
+        }
+
+        if let Some(preedit) = preedit {
+            let cursor_range = preedit.cursor_begin.map(|b| (b, preedit.cursor_end.unwrap_or(b)));
+            self.last_preedit_empty = false;
+            events.push(Ime::Preedit(preedit.text, cursor_range));
+        }
+
+        events
     }
 }
 
@@ -466,3 +549,55 @@ impl Default for ContentType {
 
 delegate_dispatch!(WinitState: [ZwpTextInputManagerV3: GlobalData] => TextInputState);
 delegate_dispatch!(WinitState: [ZwpTextInputV3: TextInputData] => TextInputState);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preedit(text: &str) -> Option<Preedit> {
+        Some(Preedit { text: text.to_owned(), cursor_begin: Some(0), cursor_end: None })
+    }
+
+    #[test]
+    fn done_events_are_in_protocol_order() {
+        let mut data = TextInputDataInner {
+            pending_preedit: preedit("b"),
+            pending_commit: Some("a".to_owned()),
+            pending_delete: Some(DeleteSurroundingText { before: 2, after: 1 }),
+            ..Default::default()
+        };
+        assert_eq!(data.take_events(), [
+            Ime::DeleteSurrounding { before_bytes: 2, after_bytes: 1 },
+            Ime::Commit("a".to_owned()),
+            Ime::Preedit("b".to_owned(), Some((0, 0))),
+        ]);
+
+        // Without a new preedit, the last one is removed, once.
+        assert_eq!(data.take_events(), [Ime::Preedit(String::new(), None)]);
+        assert_eq!(data.take_events(), []);
+    }
+
+    #[test]
+    fn empty_preedit_with_commit_is_dropped() {
+        let mut data = TextInputDataInner {
+            pending_preedit: preedit(""),
+            pending_commit: Some("a".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(data.take_events(), [Ime::Commit("a".to_owned())]);
+    }
+
+    #[test]
+    fn serials_count_commits() {
+        let serials = Serials { sent: u32::MAX.into(), first_valid: 0.into() };
+        serials.ignore_earlier();
+        assert_eq!(serials.check(u32::MAX), SerialState::UpToDate);
+        serials.commit();
+        assert_eq!(serials.check(u32::MAX), SerialState::Behind);
+        assert_eq!(serials.check(0), SerialState::UpToDate);
+        serials.commit();
+        serials.ignore_earlier();
+        assert_eq!(serials.check(0), SerialState::Ignored);
+        assert_eq!(serials.check(1), SerialState::UpToDate);
+    }
+}

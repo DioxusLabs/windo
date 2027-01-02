@@ -207,12 +207,6 @@ impl Popup {
 
         Ok(Self {
             common: WindowCommon {
-                text_input: WindowCommon::register_text_input(
-                    event_loop_window_target,
-                    &window_events_sink,
-                    window_id,
-                    &popup_state,
-                ),
                 state: popup_state,
                 window_id,
                 display: event_loop_window_target.handle.connection.display().clone(),
@@ -221,6 +215,7 @@ impl Popup {
                     window_requests,
                     monitors,
                     event_loop_awakener,
+                    window_events_sink,
 
                     xdg_activation,
                     attention_requested: Arc::new(AtomicBool::new(false)),
@@ -475,15 +470,16 @@ impl CoreWindow for Popup {
     }
 
     fn show_keyboard(&self) {
-        self.common.text_input.show_keyboard();
+        self.common.show_keyboard();
     }
 
     fn hide_keyboard(&self) {
-        self.common.text_input.hide_keyboard();
+        // `text-input-v3` has no request for this, and disabling the text input would also turn
+        // off the input method of a hardware keyboard.
     }
 
     fn text_input_changed(&self, update: TextInputUpdate) {
-        self.common.text_input.text_input_changed(update);
+        self.common.text_input_changed(update);
     }
 
     fn focus_window(&self) {

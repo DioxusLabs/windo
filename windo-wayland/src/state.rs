@@ -25,7 +25,6 @@ use sctk::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
 use sctk::shm::slot::SlotPool;
 use sctk::shm::{Shm, ShmHandler};
 use sctk::subcompositor::SubcompositorState;
-use windo_common::text_input::TextInputRegistry;
 use windo_common::timestamp_handler::TimeStampExtender;
 use windo_core::error::OsError;
 
@@ -90,9 +89,6 @@ pub struct WinitState {
 
     /// The state of the text input on the client.
     pub text_input_state: Option<TextInputState>,
-
-    /// Serves `ApplicationHandler::text_input`.
-    pub text_input: TextInputRegistry,
 
     /// Observed monitors.
     pub monitors: Arc<Mutex<Vec<MonitorHandle>>>,
@@ -241,7 +237,6 @@ impl WinitState {
 
             seats,
             text_input_state: TextInputState::new(globals, queue_handle).ok(),
-            text_input: TextInputRegistry::default(),
 
             relative_pointer: RelativePointerState::new(globals, queue_handle).ok(),
             tablet_state: TabletManager::new(globals, queue_handle).ok(),
