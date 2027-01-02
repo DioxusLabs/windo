@@ -42,8 +42,9 @@ targets = [
 [features]
 default = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"]
 
-android-game-activity = ["windo-android/game-activity"]
-android-native-activity = ["windo-android/native-activity"]
+android-game-activity = ["dep:windo-android", "windo-android/game-activity"]
+android-native-activity = ["dep:windo-android", "windo-android/native-activity"]
+android-view = ["dep:windo-android-view"]
 mint = ["dpi/mint"]
 private-apple-apis = ["windo-appkit/private-apple-apis"]
 serde = [
@@ -89,7 +90,8 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 softbuffer.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-windo-android.workspace = true
+windo-android = { workspace = true, optional = true }
+windo-android-view = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 windo-appkit.workspace = true

@@ -8,6 +8,7 @@
 //! | Platform | Crate | Module |
 //! | -------- | ----- | ------ |
 #![doc = concat!("| Android | [`windo-android`](https://docs.rs/windo-android/", env!("CARGO_PKG_VERSION"), "/) | `windo::platform::android` |")]
+#![doc = concat!("| Android (`android-view` feature) | [`windo-android-view`](https://docs.rs/windo-android-view/", env!("CARGO_PKG_VERSION"), "/) | `windo::platform::android_view` |")]
 #![doc = concat!("| macOS | [`windo-appkit`](https://docs.rs/windo-appkit/", env!("CARGO_PKG_VERSION"), "/) | `windo::platform::macos` |")]
 #![doc = concat!("| Redox | [`windo-orbital`](https://docs.rs/windo-orbital/", env!("CARGO_PKG_VERSION"), "/) | `windo::platform::orbital` |")]
 #![doc = concat!("| iOS/visionOS/tvOS/Mac Catalyst | [`windo-uikit`](https://docs.rs/windo-uikit/", env!("CARGO_PKG_VERSION"), "/) | `windo::platform::ios` |")]
@@ -23,6 +24,8 @@
 
 #[cfg(android_platform)]
 pub use windo_android as android;
+#[cfg(android_view_platform)]
+pub use windo_android_view as android_view;
 #[cfg(macos_platform)]
 pub use windo_appkit as macos;
 #[cfg(orbital_platform)]

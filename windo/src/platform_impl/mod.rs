@@ -4,6 +4,9 @@ pub(crate) use windo_android as platform;
 pub(crate) use windo_appkit as platform;
 #[cfg(any(x11_platform, wayland_platform))]
 mod linux;
+#[cfg(android_view_platform)]
+#[path = "android_view.rs"]
+mod platform;
 #[cfg(orbital_platform)]
 pub(crate) use windo_orbital as platform;
 #[cfg(ios_platform)]
@@ -22,7 +25,7 @@ pub use self::platform::*;
 #[path = "external.rs"]
 mod platform;
 
-#[cfg(all(builtin_platform, not(any(x11_platform, wayland_platform))))]
+#[cfg(all(builtin_platform, not(any(x11_platform, wayland_platform, android_view_platform))))]
 pub(crate) fn create_event_loop(
     attributes: &mut PlatformSpecificEventLoopAttributes,
 ) -> Result<Box<dyn windo_core::event_loop::EventLoopProvider>, windo_core::error::EventLoopError> {

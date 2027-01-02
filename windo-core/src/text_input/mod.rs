@@ -14,9 +14,10 @@
 //! document keeps focus with [`Window::hide_keyboard`] and [`Window::show_keyboard`], and is told
 //! of it with [`WindowEvent::KeyboardVisibilityChanged`].
 //!
-//! On macOS the system reads and edits the document directly. The other backends with an input
-//! method interface translate between the two models. The translation is also available as plain
-//! functions ([`apply_ime_event`], [`ime_request_data`], [`action_for_key`], [`apply_key_event`]).
+//! On macOS and in an Android `View` (`windo-android-view`) the system reads and edits the document
+//! directly. The other backends with an input method interface translate between the two models.
+//! The translation is also available as plain functions ([`apply_ime_event`], [`ime_request_data`],
+//! [`action_for_key`], [`apply_key_event`]).
 //!
 //! ## Platform-specific
 //!
@@ -25,10 +26,12 @@
 //!   bindings turn into a command that [`TextInputClient::perform_action`] accepts. Other keys are,
 //!   including shortcuts with Command. Edits that the system makes while a handler callback is
 //!   running are applied when it returns.
-//! - **Android / iOS:** there is no interface to the on-screen keyboard other than enabling the
-//!   input method, so `hide_keyboard` and `show_keyboard` disable and enable it. These backends
-//!   send typed text as `KeyboardInput` events and no `Ime` events, so the application has to apply
-//!   it itself, for example with [`apply_key_event`].
+//! - **Android View:** keys that the input method sends as key events, and those of a hardware
+//!   keyboard, are reported as `KeyboardInput` events for the application to apply.
+//! - **Android (`windo-android`) / iOS:** there is no interface to the on-screen keyboard other
+//!   than enabling the input method, so `hide_keyboard` and `show_keyboard` disable and enable it.
+//!   These backends send typed text as `KeyboardInput` events and no `Ime` events, so the
+//!   application has to apply it itself, for example with [`apply_key_event`].
 //! - **Web / Orbital:** Unsupported.
 //!
 //! [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input

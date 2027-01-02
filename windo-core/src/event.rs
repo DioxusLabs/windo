@@ -288,7 +288,7 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// No backend sends this yet.
+    /// Only sent by `windo-android-view` so far.
     ///
     /// [`SafeAreaRegions::KEYBOARD`]: crate::window::SafeAreaRegions::KEYBOARD
     /// [`TextInputUpdate::LayoutChanged`]: crate::text_input::TextInputUpdate::LayoutChanged

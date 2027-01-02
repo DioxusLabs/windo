@@ -65,6 +65,9 @@ changelog entry.
 - Add `SafeAreaRegions`, which selects the obstructions included in `Window::safe_area`.
 - Add `WindowEvent::SafeAreaChanged`, implemented on Android and iOS.
 - On Android, implement `Window::safe_area`.
+- On Android, add the `android-view` feature, which runs the application inside an ordinary `View`
+  with the new `windo-android-view` backend. It can't be combined with `android-native-activity` or
+  `android-game-activity`.
 - On Android, implement `Window::theme`, `ActiveEventLoop::system_theme`, and
   `WindowEvent::ThemeChanged`.
 - On Android, implement `Window::set_theme` and `WindowAttributes::with_theme`.
@@ -80,10 +83,15 @@ changelog entry.
   that another document has focus, and `Window::show_keyboard()` and `Window::hide_keyboard()`, to
   control the on-screen keyboard while the document keeps focus.
 - Add `WindowEvent::KeyboardVisibilityChanged`, to learn when the on-screen keyboard is shown and
-  what part of the window it covers. No backend sends it yet.
+  what part of the window it covers. Only the `android-view` backend sends it so far.
+- On Android with the `android-view` feature, the input method reads and edits the document of
+  `ApplicationHandler::text_input()` through an `InputConnection`.
 
 ### Changed
 
+- On Android, `windo-android` is only built with the `android-native-activity` or
+  `android-game-activity` feature. Enabling the corresponding feature of `android-activity` directly
+  is no longer enough.
 - Add an `event_time: Option<EventTime>` field to the `WindowEvent` variants `KeyboardInput`,
   `PointerMoved`, `PointerEntered`, `PointerLeft`, `MouseWheel`, `PointerButton`, `HoldGesture`,
   `PinchGesture`, `PanGesture`, `DoubleTapGesture`, `RotationGesture` and `TouchpadPressure`. It

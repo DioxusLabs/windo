@@ -1,6 +1,6 @@
 [workspace]
 default-members = ["windo"]
-exclude = ["text-input-parley"]
+exclude = ["text-input-parley", "windo-android-view/text-field-demo"]
 members = ["text-input-client", "windo*"]
 resolver = "3"
 
@@ -16,6 +16,7 @@ version = "0.1.0"
 # `windo` has no version here to allow using it in dev deps for docs.
 windo = { path = "windo" }
 windo-android = { version = "=0.1.0", path = "windo-android" }
+windo-android-view = { path = "windo-android-view" }
 windo-appkit = { version = "=0.1.0", path = "windo-appkit" }
 windo-common = { version = "=0.1.0", path = "windo-common" }
 windo-core = { version = "=0.1.0", path = "windo-core" }
