@@ -123,6 +123,9 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
         let is_allowed =
             old_context.as_ref().map(|old_context| old_context.is_allowed()).unwrap_or_default();
 
+        let session =
+            old_context.as_ref().map(|old_context| old_context.session()).unwrap_or_default();
+
         let new_context = {
             let result = unsafe {
                 ImeContext::new(
@@ -132,6 +135,7 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
                     area,
                     (*inner).event_sender.clone(),
                     is_allowed,
+                    session,
                 )
             };
             if result.is_err() {

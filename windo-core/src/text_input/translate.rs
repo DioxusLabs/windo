@@ -87,19 +87,30 @@ pub fn cursor_area(client: &mut dyn TextInputClient) -> (Position, Size) {
     let caret = client.caret_rect(caret);
     let mut area: Option<Rect> = None;
     if let Some(composition) = client.composition() {
-        let (mut first, mut on_line) = (None, false);
-        client.rects_for_range(composition, &mut |line| {
-            first.get_or_insert(line.rect);
-            if line.range.start <= focus && focus <= line.range.end && !on_line {
-                area = Some(line.rect);
-                // At a soft wrap the offset is on two lines, but the caret is on one.
-                on_line = caret.is_some_and(|caret| {
-                    let middle = (caret.y0 + caret.y1) / 2.0;
-                    line.rect.y0 <= middle && middle < line.rect.y1
-                });
+        // How far the caret is from `area`, which is a part of the line that it is on.
+        let mut nearest = f64::INFINITY;
+        let (mut first, mut at_focus) = (None, None);
+        client.rects_for_range(composition, &mut |part| {
+            let rect = part.rect;
+            first.get_or_insert(rect);
+            if focus < part.range.start || part.range.end < focus {
+                return;
+            }
+            at_focus = Some(rect);
+            // The same offset can be at the end of one line and the start of the next, or on the
+            // far sides of text of two directions, but the caret is in one place.
+            let Some(caret) = caret else { return };
+            let middle = (caret.y0 + caret.y1) / 2.0;
+            let distance = (rect.x0 - caret.x0).max(caret.x0 - rect.x1).max(0.0);
+            if rect.y0 <= middle && middle < rect.y1 && distance < nearest {
+                (area, nearest) = (Some(rect), distance);
             }
         });
-        area = area.or(first);
+        area = match caret {
+            // Allow for rounding. Farther away is not where the user is typing.
+            Some(caret) if at_focus.is_some() => area.filter(|_| nearest <= 1.0).or(Some(caret)),
+            _ => at_focus.or(first),
+        };
     }
     let area = area.or(caret).unwrap_or_default();
     (

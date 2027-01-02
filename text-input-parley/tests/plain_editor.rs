@@ -409,3 +409,34 @@ fn logical_movement_in_mixed_text() {
     };
     assert_eq!((rtl(0..3), rtl(4..10), rtl(11..14)), (Some(false), Some(true), Some(false)));
 }
+
+#[test]
+fn geometry_of_mixed_text() {
+    // Shown as "abc גבא xyz", so what is selected is in two places.
+    let mut c = client("abc אבג xyz");
+    if !has_fonts(&mut c) {
+        return;
+    }
+    let mut rects = Vec::new();
+    c.rects_for_range(0..6, &mut |rect| rects.push(rect));
+    let parts: Vec<_> = rects.iter().map(|rect| (rect.range.clone(), rect.rtl)).collect();
+    assert_eq!(parts, [(0..4, false), (4..6, true)]);
+    assert!(rects[0].rect.x1 < rects[1].rect.x0);
+
+    // The candidate window goes to the part with the caret.
+    c.set_composition(Some(0..6));
+    for offset in [2, 4, 6] {
+        c.set_selection(Selection::caret(offset));
+        let caret = c.caret_rect(offset.into()).unwrap();
+        let (position, size) = windo::text_input::cursor_area(&mut c);
+        let (position, size) = (position.to_physical::<f64>(1.0), size.to_physical::<f64>(1.0));
+        assert!(
+            position.x <= caret.x0 + 1.0 && caret.x0 <= position.x + size.width + 1.0,
+            "{offset}: {position:?} {size:?} {caret:?}"
+        );
+    }
+    // All of it is one rectangle for each direction.
+    let mut parts = Vec::new();
+    c.rects_for_range(0..14, &mut |rect| parts.push((rect.range, rect.rtl)));
+    assert_eq!(parts, [(0..4, false), (4..10, true), (10..14, false)]);
+}

@@ -914,7 +914,7 @@ impl UnownedWindow {
             // Try to create input context for the window.
             if let Some(ime) = event_loop.ime.as_ref() {
                 ime.borrow_mut()
-                    .create_context(window.xwindow as ffi::Window, false)
+                    .create_context(window.xwindow as ffi::Window, false, Default::default())
                     .map_err(|err| os_error!(err))?;
             }
 

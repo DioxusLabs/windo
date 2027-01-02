@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::error::Error;
 use std::ffi::CStr;
 use std::sync::Arc;
 use std::{fmt, mem, ptr};
 
+use windo_common::text_input::ImeSession;
 use x11_dl::xlib::{XIMCallback, XIMPreeditCaretCallbackStruct, XIMPreeditDrawCallbackStruct};
 
 use super::input_method::{InputMethod, Style, XIMStyle};
@@ -53,7 +55,7 @@ extern "C" fn preedit_start_callback(
     client_data.cursor_pos = 0;
     client_data
         .event_sender
-        .send((client_data.window, ImeEvent::Start))
+        .send((client_data.window, client_data.session.get(), ImeEvent::Start))
         .expect("failed to send preedit start event");
     -1
 }
@@ -72,7 +74,7 @@ extern "C" fn preedit_done_callback(
 
     client_data
         .event_sender
-        .send((client_data.window, ImeEvent::End))
+        .send((client_data.window, client_data.session.get(), ImeEvent::End))
         .expect("failed to send preedit end event");
 }
 
@@ -131,6 +133,7 @@ extern "C" fn preedit_draw_callback(
         .event_sender
         .send((
             client_data.window,
+            client_data.session.get(),
             ImeEvent::Update(client_data.text.iter().collect(), cursor_byte_pos),
         ))
         .expect("failed to send preedit update event");
@@ -153,6 +156,7 @@ extern "C" fn preedit_caret_callback(
             .event_sender
             .send((
                 client_data.window,
+                client_data.session.get(),
                 ImeEvent::Update(client_data.text.iter().collect(), cursor_byte_pos),
             ))
             .expect("failed to send preedit update event");
@@ -183,6 +187,7 @@ impl PreeditCallbacks {
 }
 
 struct ImeContextClientData {
+    session: Cell<ImeSession>,
     window: ffi::Window,
     event_sender: ImeEventSender,
     text: Vec<char>,
@@ -199,7 +204,7 @@ pub struct ImeContext {
     pub(crate) allowed: bool,
     // Since the data is passed shared between X11 XIM callbacks, but couldn't be directly free
     // from there we keep the pointer to automatically deallocate it.
-    _client_data: Box<ImeContextClientData>,
+    client_data: Box<ImeContextClientData>,
 }
 
 impl ImeContext {
@@ -210,8 +215,10 @@ impl ImeContext {
         ic_area: Option<ffi::XRectangle>,
         event_sender: ImeEventSender,
         allowed: bool,
+        session: ImeSession,
     ) -> Result<Self, ImeContextCreationError> {
         let client_data = Box::into_raw(Box::new(ImeContextClientData {
+            session: Cell::new(session),
             window,
             event_sender,
             text: Vec::new(),
@@ -245,7 +252,7 @@ impl ImeContext {
             ic,
             ic_area: ffi::XRectangle { x: 0, y: 0, width: 0, height: 0 },
             allowed,
-            _client_data: unsafe { Box::from_raw(client_data) },
+            client_data: unsafe { Box::from_raw(client_data) },
         };
 
         // Set the preedit cursor area, if it's present.
@@ -359,6 +366,14 @@ impl ImeContext {
                 (xconn.xlib.XFree)(text.cast());
             }
         }
+    }
+
+    pub(crate) fn session(&self) -> ImeSession {
+        self.client_data.session.get()
+    }
+
+    pub(crate) fn set_session(&self, session: ImeSession) {
+        self.client_data.session.set(session);
     }
 
     pub fn is_allowed(&self) -> bool {

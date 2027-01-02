@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use std::{fmt, mem, panic};
 
 use dpi::PhysicalSize;
-use windo_common::text_input::TextInputRegistry;
+use windo_common::text_input::{ImeSession, TextInputRegistry};
 use windo_common::timestamp_handler::TimeStampExtender;
 use windo_core::application::ApplicationHandler;
 use windo_core::data_transfer::DataTransferId;
@@ -62,7 +62,8 @@ pub(crate) struct EventLoopRunner {
     runner_state: Cell<RunnerState>,
     last_events_cleared: Cell<Instant>,
     event_handler: Rc<EventHandler>,
-    event_buffer: RefCell<VecDeque<Event>>,
+    /// The events, and the input method's session that they came in.
+    event_buffer: RefCell<VecDeque<(Event, ImeSession)>>,
 
     /// The in-progress drag-and-drop and clipboard transfers.
     data_transfer: DataTransferState,
@@ -424,10 +425,21 @@ impl EventLoopRunner {
         } else if self.should_buffer() {
             // If the runner is already borrowed, we're in the middle of an event loop invocation.
             // Add the event to a buffer to be processed later.
-            self.event_buffer.borrow_mut().push_back(event.buffer_scale_factor())
+            let session = self.ime_session(&event);
+            self.event_buffer.borrow_mut().push_back((event.buffer_scale_factor(), session))
         } else {
             self.call_event_handler(|app, event_loop| event.dispatch_event(app, event_loop));
             self.dispatch_buffered_events();
+        }
+    }
+
+    /// The current session of the input method that `event` is from, if it is from one.
+    fn ime_session(&self, event: &Event) -> ImeSession {
+        match event {
+            Event::Window { window_id, event: WindowEvent::Ime(_) } => {
+                self.text_input.session(*window_id)
+            },
+            _ => ImeSession::default(),
         }
     }
 
@@ -459,7 +471,9 @@ impl EventLoopRunner {
             // `process_event` will fail.
             let buffered_event_opt = self.event_buffer.borrow_mut().pop_front();
             match buffered_event_opt {
-                Some(e) => {
+                // It is for another document than the one that has focus now.
+                Some((e, session)) if self.ime_session(&e) != session => {},
+                Some((e, _)) => {
                     self.call_event_handler(|app, event_loop| e.dispatch_event(app, event_loop))
                 },
                 None => break,

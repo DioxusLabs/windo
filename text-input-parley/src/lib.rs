@@ -233,21 +233,57 @@ where
         ) else {
             return;
         };
-        // A rectangle can cover text of both directions: this is the one it starts with.
-        let is_rtl = |offset| {
-            Cluster::from_byte_index(layout, offset).map_or(layout.is_rtl(), |c| c.is_rtl())
-        };
         if range.is_empty() {
-            let rtl = is_rtl(range.start);
+            let rtl = Cluster::from_byte_index(layout, range.start)
+                .map_or(layout.is_rtl(), |cluster| cluster.is_rtl());
             sink(RangeRect::new(to_rect(start.geometry(layout, 0.0)), range, rtl));
             return;
         }
-        ParleySelection::new(start, end).geometry_with(layout, |bbox, line| {
-            let line = layout.get(line).map_or(range.clone(), |l| l.text_range());
-            let range = range.start.max(line.start)..range.end.min(line.end);
-            let rtl = is_rtl(range.start);
-            sink(RangeRect::new(to_rect(bbox), range, rtl));
-        });
+        // This is `parley::Selection::geometry_with`, but split by direction, and with the text
+        // that each rectangle is for.
+        let selected = start.index()..end.index();
+        for line in layout.lines() {
+            let line_text = line.text_range();
+            if line_text.end <= selected.start || selected.end <= line_text.start {
+                continue;
+            }
+            let metrics = line.metrics();
+            let y0 = metrics.block_min_coord.min(metrics.content_block_min_coord) as f64;
+            let y1 = metrics.block_max_coord.max(metrics.content_block_max_coord) as f64;
+            let mut x = metrics.offset as f64 + metrics.inline_min_coord as f64;
+            let mut rects: Vec<RangeRect> = Vec::new();
+            let mut newline_width = 0.0;
+            for cluster in line.runs().flat_map(|run| run.visual_clusters()) {
+                let (x0, text, rtl) = (x, cluster.text_range(), cluster.is_rtl());
+                x += cluster.advance() as f64;
+                if !selected.contains(&text.start) {
+                    continue;
+                }
+                if cluster.is_hard_line_break() {
+                    let font = cluster.run().font_metrics();
+                    newline_width = (font.ascent + font.descent) as f64 * 0.25;
+                }
+                match rects.last_mut() {
+                    Some(last)
+                        if last.rtl == rtl
+                            && last.rect.x1 == x0
+                            && (last.range.end == text.start || last.range.start == text.end) =>
+                    {
+                        last.rect.x1 = x;
+                        last.range = last.range.start.min(text.start)..last.range.end.max(text.end);
+                    },
+                    _ => rects.push(RangeRect::new(Rect::new(x0, y0, x, y1), text, rtl)),
+                }
+            }
+            // A selected line break shows as some space at the end of the line.
+            if let Some(last) = rects.last_mut() {
+                last.rect.x1 += newline_width;
+            }
+            for mut rect in rects {
+                rect.range = rect.range.start.max(range.start)..rect.range.end.min(range.end);
+                sink(rect);
+            }
+        }
     }
 
     fn caret_rect(&mut self, caret: Caret) -> Option<Rect> {

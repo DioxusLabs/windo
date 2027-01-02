@@ -10,7 +10,7 @@ use wayland_client::protocol::wl_display::WlDisplay;
 use windo_common::text_input::WindowTextInput;
 use windo_core::cursor::Cursor;
 use windo_core::error::RequestError;
-use windo_core::event::{Ime, WindowEvent};
+use windo_core::event::Ime;
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use windo_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, SafeAreaRegions,
@@ -57,6 +57,7 @@ impl WindowCommon {
         let state = Arc::downgrade(state);
         let events_sink = events_sink.clone();
         let event_loop_awakener = event_loop.event_loop_awakener.clone();
+        let registry = event_loop.text_input.clone();
         event_loop.text_input.register(window_id, move |request| {
             let Some(state) = state.upgrade() else {
                 return Err(ImeRequestError::NotSupported);
@@ -64,8 +65,9 @@ impl WindowCommon {
             let state_changed = state.lock().unwrap().request_ime_update(request)?;
 
             if let Some(allowed) = state_changed {
-                let event = WindowEvent::Ime(if allowed { Ime::Enabled } else { Ime::Disabled });
-                events_sink.lock().unwrap().push_window_event(event, window_id);
+                let ime = if allowed { Ime::Enabled } else { Ime::Disabled };
+                let session = registry.session(window_id);
+                events_sink.lock().unwrap().push_ime_event(ime, window_id, session);
                 event_loop_awakener.ping();
             }
 

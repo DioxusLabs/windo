@@ -33,6 +33,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The use of a window's input method for one document, from when it is enabled or reset until it
+/// is disabled or reset again.
+///
+/// A backend that queues [`Ime`] events keeps [`TextInputRegistry::session`] with each, from when
+/// the input method sent it, and drops the event if that is not the session any more when its turn
+/// comes. The document that it was for is gone then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImeSession(u64);
+
 #[derive(Debug, Default)]
 struct State {
     /// What the application reported and the input method has not been told yet.
@@ -43,10 +52,8 @@ struct State {
     sent: Option<ImeRequestData>,
     /// The application has a document, whether or not the input method is enabled for it.
     has_document: bool,
-    /// The input method was disabled or reset, and the events that the backend still has from
-    /// before have not all arrived: they are for a document, or a state of it, that is gone. The
-    /// next [`Ime::Disabled`] or [`Ime::Enabled`] comes after them.
-    stale_events: bool,
+    /// Another one each time the input method was disabled or reset.
+    session: ImeSession,
     /// The document did something else than the input method asked for and now takes for done.
     out_of_step: bool,
     /// The input method is composing text, going by its events.
@@ -140,7 +147,7 @@ impl WindowTextInput {
         if reset {
             lock(&self.state).composing = false;
             if let (Some(reset_ime), Some(_), Some(_)) = (&self.reset, &sent, &data) {
-                lock(&self.state).stale_events = true;
+                lock(&self.state).session.0 += 1;
                 reset_ime();
                 reset = false;
             }
@@ -173,7 +180,7 @@ impl WindowTextInput {
         {
             let mut state = lock(&self.state);
             state.sent = None;
-            state.stale_events = true;
+            state.session.0 += 1;
         }
         let _ = (self.request)(ImeRequest::Disable);
     }
@@ -181,17 +188,17 @@ impl WindowTextInput {
     /// Apply an event to the document that has focus. Returns `false` if it is for the application.
     fn apply(&self, app: &mut dyn ApplicationHandler, ime: &Ime) -> bool {
         // If the application switched documents, the event is from before the input method knows.
-        let switched = lock(&self.state).updates.reset;
+        let (switched, session) = {
+            let state = lock(&self.state);
+            (state.updates.reset, state.session)
+        };
         if switched {
             self.flush(app);
         }
         {
-            let mut state = lock(&self.state);
-            if state.stale_events {
-                state.stale_events = !matches!(ime, Ime::Enabled | Ime::Disabled);
-                if *ime != Ime::Enabled {
-                    return true;
-                }
+            let state = lock(&self.state);
+            if state.session != session {
+                return true;
             }
             // The end of a composition that is not the input method's: the document has its own.
             let ends = match ime {
@@ -286,9 +293,6 @@ impl TextInputRegistry {
     /// Like [`register`](Self::register), for a backend that can make the input method drop what
     /// it is composing, with `reset`, without disabling it. Disabling it can switch it off for the
     /// user.
-    ///
-    /// After a `reset` the backend sends [`Ime::Enabled`], once it has sent what was left from
-    /// before.
     pub fn register_with_reset(
         &self,
         id: WindowId,
@@ -310,6 +314,12 @@ impl TextInputRegistry {
         let window = Arc::new(WindowTextInput { id, state: Mutex::new(state), request, reset });
         lock(&self.windows).push(Arc::downgrade(&window));
         window
+    }
+
+    /// The current session of the window's input method.
+    pub fn session(&self, id: WindowId) -> ImeSession {
+        let window = self.windows().into_iter().find(|window| window.id == id);
+        window.map_or_else(ImeSession::default, |window| lock(&window.state).session)
     }
 
     fn windows(&self) -> Vec<Arc<WindowTextInput>> {
@@ -644,35 +654,73 @@ mod tests {
         Ime::Preedit(text.to_owned(), None)
     }
 
+    /// A queue of a backend.
+    #[derive(Default)]
+    struct Queue(Vec<(ImeSession, Ime)>);
+
+    impl Queue {
+        fn push(&mut self, registry: &TextInputRegistry, event: Ime) {
+            self.0.push((registry.session(ID), event));
+        }
+
+        fn deliver(&mut self, registry: &TextInputRegistry, app: &mut App) {
+            for (session, event) in self.0.drain(..) {
+                if registry.session(ID) == session {
+                    registry.apply(app, ID, &event);
+                }
+                registry.flush(app);
+            }
+        }
+    }
+
     #[test]
     fn events_for_the_last_document_do_not_reach_the_next() {
-        let (registry, window, requests) = setup();
-        let mut app = App(Some(document(&window, "A")));
-        registry.flush(&mut app);
-        registry.apply(&mut app, ID, &preedit("x"));
+        // Wayland delivers the echoes of its requests before what the compositor sent earlier.
+        for echoes_first in [true, false] {
+            // The application can switch before the queue is delivered, also without the input
+            // method having been told.
+            for flushed in [true, false] {
+                let (registry, window, requests) = setup();
+                let mut app = App(Some(document(&window, "A")));
+                registry.flush(&mut app);
 
-        let mut next = document(&window, "B");
-        next.set_composing_text("ni", None);
-        app.0 = Some(next);
-        window.text_input_changed(TextInputUpdate::Reset);
-        registry.flush(&mut app);
-        assert_eq!(take(&requests), ["enable", "disable", "enable"]);
+                let (mut input, mut echoes) = (Queue::default(), Queue::default());
+                for event in [
+                    Ime::Enabled,
+                    preedit("xy"),
+                    Ime::Commit("x".to_owned()),
+                    Ime::DeleteSurrounding { before_bytes: 1, after_bytes: 0 },
+                    preedit(""),
+                    Ime::Disabled,
+                ] {
+                    input.push(&registry, event);
+                }
+                let mut next = document(&window, "B");
+                next.set_composing_text("ni", None);
+                app.0 = Some(next);
+                window.text_input_changed(TextInputUpdate::Reset);
+                if flushed {
+                    registry.flush(&mut app);
+                    assert_eq!(take(&requests), ["enable", "disable", "enable"]);
+                    echoes.push(&registry, Ime::Disabled);
+                    echoes.push(&registry, Ime::Enabled);
+                }
+                let queues = if echoes_first {
+                    [&mut echoes, &mut input]
+                } else {
+                    [&mut input, &mut echoes]
+                };
+                for queue in queues {
+                    queue.deliver(&registry, &mut app);
+                }
+                let field = app.0.as_ref().unwrap();
+                assert_eq!((field.as_str(), field.composition()), ("Bni", Some(1..3)));
 
-        let text = |app: &App| {
-            let document = app.0.as_ref().unwrap();
-            (document.as_str().to_owned(), document.composition())
-        };
-        // What was queued when the input method was disabled, then the echo of that.
-        for event in [Ime::Commit("x".to_owned()), preedit("xy"), preedit(""), Ime::Disabled] {
-            assert!(registry.apply(&mut app, ID, &event));
-            assert_eq!(text(&app), ("Bni".to_owned(), Some(1..3)), "{event:?}");
+                input.push(&registry, Ime::Commit("你".to_owned()));
+                input.deliver(&registry, &mut app);
+                assert_eq!(app.0.unwrap().as_str(), "B你");
+            }
         }
-        for event in [Ime::Enabled, preedit(""), Ime::Disabled] {
-            assert!(registry.apply(&mut app, ID, &event));
-            assert_eq!(text(&app), ("Bni".to_owned(), Some(1..3)), "{event:?}");
-        }
-        registry.apply(&mut app, ID, &Ime::Commit("你".to_owned()));
-        assert_eq!(text(&app), ("B你".to_owned(), None));
     }
 
     #[test]
