@@ -119,7 +119,6 @@ windo-common = { workspace = true, features = [
     "event-handler",
     "foundation",
     "positioner",
-    "text-input",
 ] }
 
 [dev-dependencies]

@@ -9,8 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSCursor, NSDragOperation, NSDraggingSession, NSEvent, NSEventPhase,
-    NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSApplication, NSCursor, NSDragOperation, NSDraggingSession, NSEvent, NSEventModifierFlags,
+    NSEventPhase, NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSViewLayerContentsRedrawPolicy, NSWindow,
 };
 use objc2_core_foundation::CGRect;
@@ -25,6 +25,8 @@ use windo_core::event::{
     PointerKind, PointerSource, ScrollSource, TouchPhase, WindowEvent,
 };
 use windo_core::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
+use windo_core::text_input::TextInputClient;
+use windo_core::text_input::text_input_client::{Edit, Point, TextInputClientExt};
 use windo_core::window::ImeCapabilities;
 
 use super::app_state::AppState;
@@ -33,6 +35,7 @@ use super::event::{
     code_to_key, code_to_location, create_key_event, event_mods, lalt_pressed, ralt_pressed,
     scancode_to_physicalkey,
 };
+use super::text_input::{self, InputMethodEdit, Reports, TextInputChange, utf8_range, utf16_range};
 use super::window::window_id;
 use crate::OptionAsAlt;
 
@@ -143,6 +146,19 @@ pub struct ViewState {
     /// to the application, even during IME
     forward_key_to_app: Cell<bool>,
 
+    /// True iff the application handler had a text input document for this view when it last
+    /// returned. The `NSTextInputClient` methods then work on that document instead of producing
+    /// `WindowEvent::Ime`.
+    text_input_active: Cell<bool>,
+
+    /// True if the current `keyDown:` changed the text input document, or did something else to
+    /// it.
+    text_input_used_key: Cell<bool>,
+
+    /// The key codes of the pressed keys that the input method took, so that their releases are
+    /// not reported either.
+    text_input_keys: RefCell<Vec<u16>>,
+
     /// True while `keyDown:` is passing a keyboard event to `interpretKeyEvents:`.
     interpreting_key_events: Cell<bool>,
     marked_text: RefCell<Retained<NSMutableAttributedString>>,
@@ -243,12 +259,26 @@ define_class!(
         #[unsafe(method(hasMarkedText))]
         fn has_marked_text(&self) -> bool {
             let _entered = debug_span!("hasMarkedText").entered();
-            self.ivars().marked_text.borrow().length() > 0
+            if self.ivars().text_input_active.get() {
+                // Not what the document says: this is also asked while the document can't be
+                // reached.
+                (**self).window().is_some_and(|window| {
+                    self.ivars().app_state.text_input_composing(window_id(&window))
+                })
+            } else {
+                self.ivars().marked_text.borrow().length() > 0
+            }
         }
 
         #[unsafe(method(markedRange))]
         fn marked_range(&self) -> NSRange {
             let _entered = debug_span!("markedRange").entered();
+            if let Some(range) = self.with_client(NOT_FOUND, |client, reports| {
+                let range = client.composition();
+                range.map_or(NOT_FOUND, |range| utf16_range(client, reports, range))
+            }) {
+                return range;
+            }
             let length = self.ivars().marked_text.borrow().length();
             if length > 0 {
                 NSRange::new(0, length)
@@ -261,6 +291,11 @@ define_class!(
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
             let _entered = debug_span!("selectedRange").entered();
+            if let Some(range) = self.with_client(NOT_FOUND, |client, reports| {
+                utf16_range(client, reports, client.selection().range())
+            }) {
+                return range;
+            }
             // Documented to return `{NSNotFound, 0}` if there is no selection.
             NSRange::new(NSNotFound as NSUInteger, 0)
         }
@@ -270,10 +305,24 @@ define_class!(
             &self,
             string: &NSObject,
             selected_range: NSRange,
-            _replacement_range: NSRange,
+            replacement_range: NSRange,
         ) {
-            // TODO: Use _replacement_range, requires changing the event to report surrounding text.
             let _entered = debug_span!("setMarkedText:selectedRange:replacementRange:").entered();
+            if self.ivars().text_input_active.get() {
+                let text = text_of(string);
+                let selection = utf16_to_utf8_offset(&text, selected_range.location)
+                    ..utf16_to_utf8_offset(&text, selected_range.end());
+                self.edit_client(!text.is_empty(), replacement_range, move |client, reports| {
+                    text_input::set_marked_text(
+                        client,
+                        reports,
+                        &text,
+                        selection,
+                        replacement_range,
+                    )
+                });
+                return;
+            }
 
             let (marked_text, string) = if let Some(string) =
                 string.downcast_ref::<NSAttributedString>()
@@ -328,6 +377,10 @@ define_class!(
         #[unsafe(method(unmarkText))]
         fn unmark_text(&self) {
             let _entered = debug_span!("unmarkText").entered();
+            if self.ivars().text_input_active.get() {
+                self.edit_client(false, NOT_FOUND, |client, _| client.finish_composition());
+                return;
+            }
             *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
 
             let input_context = self.inputContext().expect("input context");
@@ -353,25 +406,42 @@ define_class!(
         #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
         fn attributed_substring_for_proposed_range(
             &self,
-            _range: NSRange,
-            _actual_range: *mut NSRange,
+            range: NSRange,
+            actual_range: *mut NSRange,
         ) -> Option<Retained<NSAttributedString>> {
             let _entered =
                 trace_span!("attributedSubstringForProposedRange:actualRange:").entered();
-            None
+            self.client_substring(range, actual_range)
         }
 
         #[unsafe(method(characterIndexForPoint:))]
-        fn character_index_for_point(&self, _point: NSPoint) -> NSUInteger {
+        fn character_index_for_point(&self, point: NSPoint) -> NSUInteger {
             let _entered = debug_span!("characterIndexForPoint:").entered();
+            if self.ivars().text_input_active.get() {
+                let Some(window) = (**self).window() else {
+                    return NSNotFound as NSUInteger;
+                };
+                // `point` is in screen coordinates; the document is in physical pixels from the
+                // top-left corner of the view.
+                let point = self.convertPoint_fromView(window.convertPointFromScreen(point), None);
+                let scale = window.backingScaleFactor() as f64;
+                let point = Point::new(point.x as f64 * scale, point.y as f64 * scale);
+                return self
+                    .with_client(None, |client, reports| {
+                        let offset = text_input::character_at(client, point)?;
+                        Some(reports.to_utf16(client, offset))
+                    })
+                    .flatten()
+                    .unwrap_or(NSNotFound as NSUInteger);
+            }
             0
         }
 
         #[unsafe(method(firstRectForCharacterRange:actualRange:))]
         fn first_rect_for_character_range(
             &self,
-            _range: NSRange,
-            _actual_range: *mut NSRange,
+            range: NSRange,
+            actual_range: *mut NSRange,
         ) -> NSRect {
             let _entered = debug_span!("firstRectForCharacterRange:actualRange:").entered();
 
@@ -380,6 +450,29 @@ define_class!(
                 return CGRect::ZERO;
             };
 
+            if self.ivars().text_input_active.get() {
+                let first = self.with_client(None, |client, reports| {
+                    let range = utf8_range(client, reports, range)?;
+                    let (rect, range) = text_input::first_rect(client, range)?;
+                    Some((rect, utf16_range(client, reports, range)))
+                });
+                let Some((rect, actual)) = first.flatten() else {
+                    return CGRect::ZERO;
+                };
+                if !actual_range.is_null() {
+                    // SAFETY: AppKit passes either null or a pointer to a range to fill in.
+                    unsafe { actual_range.write(actual) };
+                }
+                // The document is in physical pixels from the top-left corner of the view, which
+                // is flipped; the result is in screen coordinates.
+                let scale = window.backingScaleFactor() as f64;
+                let rect = NSRect::new(
+                    NSPoint::new((rect.x0 / scale) as _, (rect.y0 / scale) as _),
+                    NSSize::new((rect.width() / scale) as _, (rect.height() / scale) as _),
+                );
+                return window.convertRectToScreen(self.convertRect_toView(rect, None));
+            }
+
             // Return value is expected to be in screen coordinates, so we need a conversion
             let rect = NSRect::new(self.ivars().ime_position.get(), self.ivars().ime_size.get());
             let view_rect = self.convertRect_toView(rect, None);
@@ -387,9 +480,23 @@ define_class!(
         }
 
         #[unsafe(method(insertText:replacementRange:))]
-        fn insert_text(&self, string: &NSObject, _replacement_range: NSRange) {
-            // TODO: Use _replacement_range, requires changing the event to report surrounding text.
+        fn insert_text(&self, string: &NSObject, replacement_range: NSRange) {
             let _entered = debug_span!("insertText:replacementRange:").entered();
+            if self.ivars().text_input_active.get() {
+                let text = text_of(string);
+                // Keys such as Return and Tab are left to the key event. Without one, as with
+                // dictation, the text is inserted like any other.
+                if self.ivars().interpreting_key_events.get()
+                    && text.chars().next().is_some_and(|c| c.is_control())
+                {
+                    self.ivars().forward_key_to_app.set(true);
+                    return;
+                }
+                self.edit_client(false, replacement_range, move |client, reports| {
+                    text_input::insert_text(client, reports, &text, replacement_range)
+                });
+                return;
+            }
 
             let string = if let Some(string) = string.downcast_ref::<NSAttributedString>() {
                 string.string().to_string()
@@ -436,11 +543,18 @@ define_class!(
         fn do_command_by_selector(&self, command: Sel) {
             let _entered = debug_span!("doCommandBySelector:").entered();
 
+            if self.ivars().text_input_active.get() && self.perform_command(command) {
+                self.ivars().text_input_used_key.set(true);
+                return;
+            }
+
             // We shouldn't forward any character from just committed text, since we'll end up
             // sending it twice with some IMEs like Korean one. We'll also always send
             // `Enter` in that case, which is not desired given it was used to confirm
             // IME input.
-            if self.ivars().ime_state.get() == ImeState::Committed {
+            if !self.ivars().text_input_active.get()
+                && self.ivars().ime_state.get() == ImeState::Committed
+            {
                 return;
             }
 
@@ -474,6 +588,10 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             let _entered = debug_span!("keyDown:").entered();
+            if self.ivars().text_input_active.get() {
+                self.key_down_with_text_input(event);
+                return;
+            }
             {
                 let mut prev_input_source = self.ivars().input_source.borrow_mut();
                 let current_input_source = self.current_input_source();
@@ -540,8 +658,18 @@ define_class!(
             let event = replace_event(event, self.option_as_alt());
             self.update_modifiers(&event, false);
 
+            // The input method took the press of this key.
+            let taken = {
+                let mut keys = self.ivars().text_input_keys.borrow_mut();
+                let len = keys.len();
+                keys.retain(|code| *code != event.keyCode());
+                keys.len() != len
+            };
+
             // We want to send keyboard input when we are currently in the ground state.
-            if matches!(self.ivars().ime_state.get(), ImeState::Ground | ImeState::Disabled) {
+            if !taken
+                && matches!(self.ivars().ime_state.get(), ImeState::Ground | ImeState::Disabled)
+            {
                 self.queue_event(WindowEvent::KeyboardInput {
                     device_id: None,
                     event_time: Some(EventTime(Duration::from_secs_f64(event.timestamp()))),
@@ -912,6 +1040,9 @@ impl WinitView {
             pending_commit: Default::default(),
             ime_capabilities: Default::default(),
             forward_key_to_app: Default::default(),
+            text_input_active: Default::default(),
+            text_input_used_key: Default::default(),
+            text_input_keys: Default::default(),
             interpreting_key_events: Default::default(),
             marked_text: Default::default(),
             next_click_is_activation: Default::default(),
@@ -978,10 +1109,12 @@ impl WinitView {
     fn queue_event(&self, event: WindowEvent) {
         let window_id = window_id(&self.window());
         // This can be delivered later, when there may be another document.
-        let text_input = self.ivars().app_state.text_input().clone();
-        let session = text_input.session(window_id);
+        let app_state = Rc::clone(&self.ivars().app_state);
+        let generation = app_state.text_input_generation(window_id);
         self.ivars().app_state.maybe_queue_with_handler(move |app, event_loop| {
-            if matches!(event, WindowEvent::Ime(_)) && text_input.session(window_id) != session {
+            if matches!(event, WindowEvent::Ime(_))
+                && app_state.text_input_generation(window_id) != generation
+            {
                 return;
             }
             app.window_event(event_loop, window_id, event);
@@ -1022,6 +1155,162 @@ impl WinitView {
 
     pub(crate) fn scale_factor(&self) -> f64 {
         self.window().backingScaleFactor() as f64
+    }
+
+    /// The application's text input document for this view changed during a handler callback.
+    pub(super) fn text_input_changed(&self, change: TextInputChange) {
+        let was_active = self.ivars().text_input_active.replace(change.active);
+        if !(was_active || change.active) {
+            return;
+        }
+        if !change.active {
+            self.ivars().text_input_keys.borrow_mut().clear();
+        }
+        let Some(input_context) = self.inputContext() else {
+            return;
+        };
+        let mut discard = change.out_of_step;
+        if !was_active {
+            // The application may have used `WindowEvent::Ime` before.
+            self.ivars().pending_commit.set(false);
+            if self.is_ime_enabled() {
+                self.ivars().ime_state.set(ImeState::Ground);
+            }
+            discard |= self.ivars().marked_text.take().length() > 0;
+        } else if change.active {
+            // Even if it wasn't composing: the Korean input method replaces the last syllable by
+            // its range. When it is the window that gains or loses focus AppKit takes care of that,
+            // and discarding makes the Character Viewer drop the text it is about to insert, as
+            // the window is not the key window while the viewer is open.
+            discard |= change.switched;
+        }
+        if discard {
+            input_context.discardMarkedText();
+        }
+        if change.active {
+            input_context.invalidateCharacterCoordinates();
+        }
+    }
+
+    /// Run `callback` on the application's text input document.
+    ///
+    /// Returns `None` if the application has no document for this view, in which case text
+    /// input is reported through `WindowEvent::Ime`. Returns `default` if the document cannot be
+    /// reached right now.
+    fn with_client<R>(
+        &self,
+        default: R,
+        callback: impl FnOnce(&mut dyn TextInputClient, &Reports) -> R,
+    ) -> Option<R> {
+        if !self.ivars().text_input_active.get() {
+            return None;
+        }
+        let window = (**self).window()?;
+        let result = self.ivars().app_state.with_text_input(window_id(&window), callback);
+        Some(result.unwrap_or(default))
+    }
+
+    /// `attributedSubstringForProposedRange:actualRange:` on the application's document.
+    fn client_substring(
+        &self,
+        range: NSRange,
+        actual_range: *mut NSRange,
+    ) -> Option<Retained<NSAttributedString>> {
+        let (start, text) = self.with_client(None, |client, reports| {
+            if client.traits().is_secret() {
+                return None;
+            }
+            let range = utf8_range(client, reports, range)?;
+            let text = client.text(range.clone());
+            // `text` may cover more than `range` if that started inside a character.
+            let start = range.end - text.len().min(range.end);
+            Some((reports.to_utf16(client, start), NSString::from_str(&text)))
+        })??;
+        // Exactly the units that were asked for, even if that splits a surrogate pair: input
+        // methods rely on the offsets in the result, and `NSTextView` does the same.
+        let end = range.location.saturating_add(range.length).min(start + text.length());
+        let location = range.location.clamp(start, end.max(start));
+        let actual = NSRange { location, length: end.saturating_sub(location) };
+        if !actual_range.is_null() {
+            // SAFETY: AppKit passes either null or a pointer to a range to fill in.
+            unsafe { actual_range.write(actual) };
+        }
+        if actual.length == 0 {
+            return None;
+        }
+        let text =
+            text.substringWithRange(NSRange { location: location - start, length: actual.length });
+        Some(NSAttributedString::from_nsstring(&text))
+    }
+
+    /// Let the input method edit the application's text input document. `composing` is whether
+    /// that leaves text that is being composed. The edit is of `range`, unless that is
+    /// [`NOT_FOUND`].
+    fn edit_client(
+        &self,
+        composing: bool,
+        range: NSRange,
+        edit: impl FnOnce(&mut dyn TextInputClient, &Reports) -> Edit + 'static,
+    ) {
+        if let Some(window) = (**self).window() {
+            let explicit_range = range.location != NSNotFound as NSUInteger;
+            let edit = InputMethodEdit { explicit_range, composing, apply: Box::new(edit) };
+            self.ivars().app_state.edit_text_input(window_id(&window), edit);
+            self.ivars().text_input_used_key.set(true);
+        }
+    }
+
+    /// Let the application's text input document perform a command of `doCommandBySelector:`.
+    /// Returns `false` if it doesn't, in which case the command's key press is reported.
+    fn perform_command(&self, command: Sel) -> bool {
+        self.with_client(false, |client, _| {
+            let action = command
+                .name()
+                .to_str()
+                .ok()
+                .and_then(|command| text_input::action_for_command(command, &client.traits()));
+            action.is_some_and(|action| client.perform_action(action))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `keyDown:` while the application has a text input document.
+    fn key_down_with_text_input(&self, event: &NSEvent) {
+        let event = replace_event(event, self.option_as_alt());
+        self.ivars().forward_key_to_app.set(false);
+        self.ivars().text_input_used_key.set(false);
+        let was_composing = self.hasMarkedText();
+
+        // This calls `setMarkedText:`, `insertText:` or `doCommandBySelector:`.
+        let events_for_nsview = NSArray::from_slice(&[&*event]);
+        let was_interpreting = self.ivars().interpreting_key_events.replace(true);
+        self.interpretKeyEvents(&events_for_nsview);
+        self.ivars().interpreting_key_events.set(was_interpreting);
+
+        self.update_modifiers(&event, false);
+
+        // A key that the input method took is not also reported as a key press: it turned it
+        // into an edit of the document, or it used it itself without calling back at all, for
+        // example to pick from the accent menu, whose edit only arrives later. AppKit calls back
+        // for every key that nothing took, except for combinations with Command.
+        let taken = self.ivars().text_input_used_key.get()
+            || was_composing
+            || self.hasMarkedText()
+            || !event.modifierFlags().contains(NSEventModifierFlags::Command);
+        if taken && !self.ivars().forward_key_to_app.get() {
+            let mut keys = self.ivars().text_input_keys.borrow_mut();
+            if !keys.contains(&event.keyCode()) {
+                keys.push(event.keyCode());
+            }
+        } else {
+            self.ivars().text_input_keys.borrow_mut().retain(|code| *code != event.keyCode());
+            self.queue_event(WindowEvent::KeyboardInput {
+                device_id: None,
+                event_time: Some(EventTime(Duration::from_secs_f64(event.timestamp()))),
+                event: create_key_event(&event, true, event.isARepeat()),
+                is_synthetic: false,
+            });
+        }
     }
 
     fn is_ime_enabled(&self) -> bool {
@@ -1094,6 +1383,11 @@ impl WinitView {
         // `set_ime_allowed`
         *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
         self.ivars().pending_commit.set(false);
+    }
+
+    /// The application has a text input document for this view.
+    pub(super) fn text_input_active(&self) -> bool {
+        self.ivars().text_input_active.get()
     }
 
     pub(super) fn ime_capabilities(&self) -> Option<ImeCapabilities> {
@@ -1388,5 +1682,20 @@ fn replace_event(event: &NSEvent, option_as_alt: OptionAsAlt) -> Retained<NSEven
             .unwrap()
     } else {
         event.copy()
+    }
+}
+
+/// `{NSNotFound, 0}`: no range.
+const NOT_FOUND: NSRange = NSRange { location: NSNotFound as NSUInteger, length: 0 };
+
+/// The text of an `NSString` or `NSAttributedString`.
+fn text_of(string: &NSObject) -> String {
+    if let Some(string) = string.downcast_ref::<NSAttributedString>() {
+        string.string().to_string()
+    } else if let Some(string) = string.downcast_ref::<NSString>() {
+        string.to_string()
+    } else {
+        // The text input methods are guaranteed to get one of the two.
+        panic!("unexpected text {string:?}")
     }
 }
