@@ -12,6 +12,7 @@ use windo_core::keyboard::ModifiersState;
 use super::canvas::Common;
 use super::event;
 use super::event_handle::EventListenerHandle;
+use super::text_input::TextInput;
 use crate::event::mkdid;
 
 #[allow(dead_code)]
@@ -135,6 +136,7 @@ impl PointerHandler {
         canvas_common: &Common,
         mut handler: C,
         prevent_default: Rc<Cell<bool>>,
+        text_input: Rc<TextInput>,
     ) where
         C: 'static
             + FnMut(
@@ -154,7 +156,7 @@ impl PointerHandler {
                     // prevent text selection
                     event.prevent_default();
                     // but still focus element
-                    let _ = canvas.focus();
+                    text_input.focus_canvas();
                 }
 
                 let modifiers = event::mouse_modifiers(&event);
@@ -206,6 +208,7 @@ impl PointerHandler {
         mut cursor_handler: C,
         mut button_handler: B,
         prevent_default: Rc<Cell<bool>>,
+        text_input: Rc<TextInput>,
     ) where
         C: 'static
             + FnMut(
@@ -229,7 +232,6 @@ impl PointerHandler {
             ),
     {
         let window = canvas_common.window.clone();
-        let canvas = canvas_common.raw().clone();
         self.on_cursor_move =
             Some(canvas_common.add_event("pointermove", move |event: PointerEvent| {
                 let pointer_id = event.pointer_id();
@@ -243,7 +245,7 @@ impl PointerHandler {
                         // prevent text selection
                         event.prevent_default();
                         // but still focus element
-                        let _ = canvas.focus();
+                        text_input.focus_canvas();
                     }
 
                     let state =

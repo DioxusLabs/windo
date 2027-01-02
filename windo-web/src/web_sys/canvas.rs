@@ -9,7 +9,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{
     CssStyleDeclaration, Document, Event, FocusEvent, HtmlCanvasElement, KeyboardEvent, Navigator,
-    PointerEvent, WheelEvent,
+    PointerEvent, TouchEvent, WheelEvent,
 };
 use windo_core::error::CreateWindowError;
 use windo_core::event::{
@@ -28,6 +28,7 @@ use super::event_handle::EventListenerHandle;
 use super::intersection_handle::IntersectionObserverHandle;
 use super::media_query_handle::MediaQueryListHandle;
 use super::pointer::PointerHandler;
+use super::text_input::{KeyUse, TextInput};
 use super::{ResizeScaleHandle, event, fullscreen};
 use crate::WindowAttributesWeb;
 
@@ -40,14 +41,15 @@ pub struct Canvas {
     pub prevent_default: Rc<Cell<bool>>,
     pub is_intersecting: Cell<Option<bool>>,
     pub cursor: CursorHandler,
+    pub text_input: Rc<TextInput>,
     handlers: RefCell<Handlers>,
 }
 
 struct Handlers {
     animation_frame_handler: AnimationFrameHandler,
     on_touch_start: Option<EventListenerHandle<dyn FnMut(Event)>>,
-    on_focus: Option<EventListenerHandle<dyn FnMut(FocusEvent)>>,
-    on_blur: Option<EventListenerHandle<dyn FnMut(FocusEvent)>>,
+    on_focus: Option<EventListenerHandle<dyn Fn(FocusEvent)>>,
+    on_blur: Option<EventListenerHandle<dyn Fn(FocusEvent)>>,
     on_keyboard_release: Option<EventListenerHandle<dyn FnMut(KeyboardEvent)>>,
     on_keyboard_press: Option<EventListenerHandle<dyn FnMut(KeyboardEvent)>>,
     on_mouse_wheel: Option<EventListenerHandle<dyn FnMut(WheelEvent)>>,
@@ -55,7 +57,7 @@ struct Handlers {
     pointer_handler: PointerHandler,
     on_resize_scale: Option<ResizeScaleHandle>,
     on_intersect: Option<IntersectionObserverHandle>,
-    on_touch_end: Option<EventListenerHandle<dyn FnMut(Event)>>,
+    on_touch_end: Vec<EventListenerHandle<dyn FnMut(Event)>>,
     on_context_menu: Option<EventListenerHandle<dyn FnMut(PointerEvent)>>,
 }
 
@@ -163,6 +165,8 @@ impl Canvas {
             let _ = common.raw.focus();
         }
 
+        let text_input = Rc::new(TextInput::new(&window, &document, &canvas));
+
         Ok(Canvas {
             main_thread,
             common,
@@ -171,6 +175,7 @@ impl Canvas {
             prevent_default: Rc::new(Cell::new(web_attributes.prevent_default)),
             is_intersecting: Cell::new(None),
             cursor,
+            text_input,
             handlers: RefCell::new(Handlers {
                 animation_frame_handler: AnimationFrameHandler::new(window),
                 on_touch_start: None,
@@ -183,7 +188,7 @@ impl Canvas {
                 pointer_handler: PointerHandler::new(),
                 on_resize_scale: None,
                 on_intersect: None,
-                on_touch_end: None,
+                on_touch_end: Vec::new(),
                 on_context_menu: None,
             }),
         })
@@ -257,38 +262,91 @@ impl Canvas {
 
     pub fn on_touch_start(&self) {
         let prevent_default = Rc::clone(&self.prevent_default);
+        let text_input = Rc::clone(&self.text_input);
         self.handlers.borrow_mut().on_touch_start =
             Some(self.common.add_event("touchstart", move |event: Event| {
+                text_input.set_touching(true);
                 if prevent_default.get() {
                     event.prevent_default();
                 }
             }));
     }
 
-    pub fn on_blur<F>(&self, mut handler: F)
+    pub fn on_touch_end<F>(&self, mut handler: F)
     where
         F: 'static + FnMut(),
     {
-        self.handlers.borrow_mut().on_blur =
-            Some(self.common.add_event("blur", move |_: FocusEvent| {
-                handler();
-            }));
+        let text_input = Rc::clone(&self.text_input);
+        let handler = move |event: Event| {
+            // Another finger may still be down.
+            let touches = event.unchecked_ref::<TouchEvent>().touches().length();
+            text_input.set_touching(touches > 0);
+            handler();
+        };
+        let handler = Rc::new(RefCell::new(handler));
+        let on_event = |name| {
+            let handler = Rc::clone(&handler);
+            self.common.add_event(name, move |event| (handler.borrow_mut())(event))
+        };
+        self.handlers.borrow_mut().on_touch_end =
+            vec![on_event("touchend"), on_event("touchcancel")];
     }
 
-    pub fn on_focus<F>(&self, mut handler: F)
+    /// Listen to an event on the canvas and on the element that stands in for it during text input.
+    fn add_input_event<E, F>(
+        &self,
+        event_name: &'static str,
+        handler: F,
+    ) -> EventListenerHandle<dyn FnMut(E)>
     where
-        F: 'static + FnMut(),
+        E: 'static + AsRef<web_sys::Event> + wasm_bindgen::convert::FromWasmAbi,
+        F: 'static + FnMut(E),
     {
-        self.handlers.borrow_mut().on_focus =
-            Some(self.common.add_event("focus", move |_: FocusEvent| {
-                handler();
-            }));
+        self.add_input_closure(event_name, Closure::new(handler))
+    }
+
+    fn add_input_closure<T: ?Sized>(
+        &self,
+        event_name: &'static str,
+        closure: Closure<T>,
+    ) -> EventListenerHandle<T> {
+        let handle = EventListenerHandle::new(self.raw().clone(), event_name, closure);
+        match self.text_input.text_area() {
+            Some(text_area) => handle.and_target(text_area.clone()),
+            None => handle,
+        }
+    }
+
+    /// The handler is told whether the focus only moved within the window. It is called again
+    /// while it runs if it moves the focus itself.
+    pub fn on_blur<F>(&self, handler: F)
+    where
+        F: 'static + Fn(bool),
+    {
+        let text_input = Rc::clone(&self.text_input);
+        let closure = Closure::new(move |event: FocusEvent| {
+            handler(text_input.is_internal_focus_change(&event));
+        });
+        self.handlers.borrow_mut().on_blur = Some(self.add_input_closure("blur", closure));
+    }
+
+    /// The handler is told whether the focus only moved within the window.
+    pub fn on_focus<F>(&self, handler: F)
+    where
+        F: 'static + Fn(bool),
+    {
+        let text_input = Rc::clone(&self.text_input);
+        let closure = Closure::new(move |event: FocusEvent| {
+            handler(text_input.is_internal_focus_change(&event));
+        });
+        self.handlers.borrow_mut().on_focus = Some(self.add_input_closure("focus", closure));
     }
 
     pub fn on_keyboard_release<F>(&self, mut handler: F)
     where
         F: 'static
             + FnMut(
+                bool,
                 PhysicalKey,
                 Key,
                 Option<SmolStr>,
@@ -299,14 +357,17 @@ impl Canvas {
             ),
     {
         let prevent_default = Rc::clone(&self.prevent_default);
+        let text_input = Rc::clone(&self.text_input);
         self.handlers.borrow_mut().on_keyboard_release =
-            Some(self.common.add_event("keyup", move |event: KeyboardEvent| {
-                if prevent_default.get() {
+            Some(self.add_input_event("keyup", move |event: KeyboardEvent| {
+                let key_use = text_input.key_released(&event);
+                if key_use == KeyUse::Edit || (key_use == KeyUse::Other && prevent_default.get()) {
                     event.prevent_default();
                 }
                 let key = event::key(&event);
                 let modifiers = event::keyboard_modifiers(&event);
                 handler(
+                    key_use != KeyUse::Text,
                     event::key_code(&event),
                     key,
                     event::key_text(&event),
@@ -322,6 +383,7 @@ impl Canvas {
     where
         F: 'static
             + FnMut(
+                bool,
                 PhysicalKey,
                 Key,
                 Option<SmolStr>,
@@ -332,14 +394,17 @@ impl Canvas {
             ),
     {
         let prevent_default = Rc::clone(&self.prevent_default);
+        let text_input = Rc::clone(&self.text_input);
         self.handlers.borrow_mut().on_keyboard_press =
-            Some(self.common.add_event("keydown", move |event: KeyboardEvent| {
-                if prevent_default.get() {
+            Some(self.add_input_event("keydown", move |event: KeyboardEvent| {
+                let key_use = text_input.key_pressed(&event);
+                if key_use == KeyUse::Edit || (key_use == KeyUse::Other && prevent_default.get()) {
                     event.prevent_default();
                 }
                 let key = event::key(&event);
                 let modifiers = event::keyboard_modifiers(&event);
                 handler(
+                    key_use != KeyUse::Text,
                     event::key_code(&event),
                     key,
                     event::key_text(&event),
@@ -412,6 +477,7 @@ impl Canvas {
             &self.common,
             handler,
             Rc::clone(&self.prevent_default),
+            Rc::clone(&self.text_input),
         )
     }
 
@@ -443,6 +509,7 @@ impl Canvas {
             cursor_handler,
             button_handler,
             Rc::clone(&self.prevent_default),
+            Rc::clone(&self.text_input),
         )
     }
 
@@ -581,6 +648,7 @@ impl Canvas {
     }
 
     pub fn remove_listeners(&self) {
+        self.text_input.stop();
         let mut handlers = self.handlers.borrow_mut();
         handlers.on_touch_start.take();
         handlers.on_focus.take();
@@ -593,7 +661,7 @@ impl Canvas {
         handlers.on_resize_scale = None;
         handlers.on_intersect = None;
         handlers.animation_frame_handler.cancel();
-        handlers.on_touch_end = None;
+        handlers.on_touch_end.clear();
         handlers.on_context_menu = None;
     }
 }

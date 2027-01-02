@@ -15,6 +15,7 @@ use windo_core::event::{
     DeviceEvent, DeviceId, ElementState, RawKeyEvent, StartCause, WindowEvent,
 };
 use windo_core::event_loop::{ControlFlow, DeviceEvents};
+use windo_core::text_input::TextInputClient;
 use windo_core::window::WindowId;
 
 use super::proxy::EventLoopProxy;
@@ -656,6 +657,7 @@ impl Shared {
         match *self.0.runner.borrow_mut() {
             RunnerEnum::Running(ref mut runner) => {
                 runner.handle_single_event(self, event);
+                self.poll_text_input(runner);
             },
             // If an event is being handled without a runner somehow, add it to the event queue so
             // it will eventually be processed
@@ -693,6 +695,30 @@ impl Shared {
             if let Some(event) = event {
                 self.handle_event(event);
             }
+        }
+    }
+
+    // Let the browser know what the application did to the document of each window.
+    fn poll_text_input(&self, runner: &mut Runner) {
+        let canvases: Vec<_> = (self.0.all_canvases.borrow().iter())
+            .filter_map(|(id, canvas, _)| Some((*id, canvas.upgrade()?)))
+            .collect();
+        for (id, canvas) in canvases {
+            canvas.text_input.poll(runner.app.text_input(id), canvas.has_focus.get());
+        }
+    }
+
+    /// Run `callback` on the window's text input document.
+    ///
+    /// Returns `None` if the window has no document, or if the handler is in use.
+    pub(crate) fn with_text_input<R>(
+        &self,
+        id: WindowId,
+        callback: impl FnOnce(&mut dyn TextInputClient) -> R,
+    ) -> Option<R> {
+        match *self.0.runner.try_borrow_mut().ok()? {
+            RunnerEnum::Running(ref mut runner) => runner.app.text_input(id).map(callback),
+            _ => None,
         }
     }
 
