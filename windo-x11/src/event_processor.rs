@@ -105,6 +105,7 @@ impl EventProcessor {
                 ImeRequest::Allow(window_id, allowed) => {
                     ime.set_ime_allowed(window_id, allowed);
                 },
+                ImeRequest::Reset(window_id) => ime.reset(window_id),
             }
         }
 

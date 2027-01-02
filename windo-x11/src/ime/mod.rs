@@ -42,6 +42,9 @@ pub enum ImeRequest {
 
     /// Allow IME input for the given `window_id`.
     Allow(ffi::Window, bool),
+
+    /// Drop what is being composed for the given `window_id`.
+    Reset(ffi::Window),
 }
 
 #[derive(Debug)]
@@ -218,6 +221,15 @@ impl Ime {
 
         // Create new context supporting IME input.
         let _ = self.create_context(window, allowed);
+    }
+
+    pub fn reset(&mut self, window: ffi::Window) {
+        if self.is_destroyed() {
+            return;
+        }
+        if let Some(Some(context)) = self.inner.contexts.get(&window) {
+            context.reset(&self.xconn);
+        }
     }
 
     pub fn is_ime_allowed(&self, window: ffi::Window) -> bool {

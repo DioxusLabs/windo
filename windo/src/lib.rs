@@ -263,11 +263,11 @@
 //!
 //! An application with text fields of its own returns the one that has focus from
 //! [`ApplicationHandler::text_input()`]. The system then reads and edits it directly, and the
-//! application tells the system what changed with [`Window::send_ime_update()`]. See
+//! application tells the system what changed with [`Window::text_input_changed()`]. See
 //! [`text_input`].
 //!
 //! [`ApplicationHandler::text_input()`]: application::ApplicationHandler::text_input
-//! [`Window::send_ime_update()`]: window::Window::send_ime_update
+//! [`Window::text_input_changed()`]: window::Window::text_input_changed
 //! [`EventLoop`]: event_loop::EventLoop
 //! [`EventLoop::new()`]: event_loop::EventLoop::new
 //! [`EventLoop::run_app()`]: event_loop::EventLoop::run_app

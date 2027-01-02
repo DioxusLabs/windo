@@ -4,8 +4,7 @@ use std::ops::Range;
 
 use dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use text_input_client::{
-    AutoCapitalize, Purpose, Rect, TextInputClient, TextInputClientExt, TextInputTraits,
-    TextInputUpdate,
+    AutoCapitalize, Edit, Purpose, Rect, TextInputClient, TextInputClientExt, TextInputTraits,
 };
 
 use crate::event::Ime;
@@ -13,48 +12,22 @@ use crate::window::{ImeHint, ImePurpose, ImeRequestData, ImeSurroundingText};
 
 /// Apply an [`Ime`] event to `client`.
 ///
-/// Returns what changed, if anything did.
-pub fn apply_ime_event(client: &mut dyn TextInputClient, event: &Ime) -> Option<TextInputUpdate> {
+/// Returns the edit that the event asked for, if any, for [`PendingUpdates::acknowledge`].
+///
+/// [`PendingUpdates::acknowledge`]: text_input_client::PendingUpdates::acknowledge
+pub fn apply_ime_event(client: &mut dyn TextInputClient, event: &Ime) -> Option<Edit> {
     match event {
         Ime::Enabled => None,
+        // Backends send an empty preedit at the start and end of every composition.
+        Ime::Preedit(text, _) if text.is_empty() && client.composition().is_none() => None,
         Ime::Preedit(text, cursor) => {
-            if text.is_empty() && client.composition().is_none() {
-                // Backends send an empty preedit at the start and end of every composition.
-                return None;
-            }
-            let range = client.replacement_range();
-            let cursor = cursor.map(|(start, end)| start..end);
-            client.set_composing_text(text, cursor);
-            Some(TextInputUpdate::TextChanged { range, new_len: text.len() })
+            Some(client.set_composing_text(text, cursor.map(|(start, end)| start..end)))
         },
-        Ime::Commit(text) => {
-            let range = client.replacement_range();
-            client.commit_text(text);
-            Some(TextInputUpdate::TextChanged { range, new_len: text.len() })
-        },
+        Ime::Commit(text) => Some(client.commit_text(text)),
         Ime::DeleteSurrounding { before_bytes, after_bytes } => {
-            let len = client.len();
-            let mut kept = client.replacement_range();
-            let selection = client.selection().range();
-            kept = kept.start.min(selection.start)..kept.end.max(selection.end);
-            client.delete_surrounding(*before_bytes, *after_bytes);
-            let removed = len - client.len();
-            if removed == 0 {
-                return None;
-            }
-            // Report one range covering both deletions and the text kept between them.
-            let range = kept.start.saturating_sub(*before_bytes)
-                ..kept.end.saturating_add(*after_bytes).min(len);
-            Some(TextInputUpdate::TextChanged {
-                new_len: range.len().saturating_sub(removed),
-                range,
-            })
+            Some(client.delete_surrounding(*before_bytes, *after_bytes))
         },
-        Ime::Disabled => {
-            let range = client.composition()?;
-            client.cancel_composition();
-            Some(TextInputUpdate::TextChanged { range, new_len: 0 })
-        },
+        Ime::Disabled => client.composition().map(|_| client.cancel_composition()),
     }
 }
 
@@ -107,7 +80,8 @@ pub fn hint_and_purpose(traits: &TextInputTraits) -> (ImeHint, ImePurpose) {
 /// The area the input method should keep visible, and place its candidate window next to: the
 /// line of the composition that the caret is on, or the caret itself.
 pub fn cursor_area(client: &mut dyn TextInputClient) -> (Position, Size) {
-    let focus = client.selection().focus;
+    let caret = client.selection().focus_caret();
+    let focus = caret.offset;
     let mut area: Option<Rect> = None;
     if let Some(composition) = client.composition() {
         let mut first = None;
@@ -119,7 +93,7 @@ pub fn cursor_area(client: &mut dyn TextInputClient) -> (Position, Size) {
         });
         area = area.or(first);
     }
-    let area = area.or_else(|| client.rect_for_range(focus..focus)).unwrap_or_default();
+    let area = area.or_else(|| client.caret_rect(caret)).unwrap_or_default();
     (
         PhysicalPosition::new(area.x0, area.y0).into(),
         PhysicalSize::new(area.width(), area.height()).into(),

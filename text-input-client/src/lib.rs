@@ -8,8 +8,8 @@
 //! - [`TextInputClientExt`]: the compound edits input methods make, provided for every client.
 //! - [`TextInputUpdate`]: what the application tells the system when it changes the document
 //!   itself.
-//! - [`UpdateSink`], [`UpdateQueue`]: how those reports leave a document and where they wait.
-//! - [`KeyboardState`]: whether the on-screen keyboard is shown, and what it covers.
+//! - [`UpdateSink`], [`PendingUpdates`]: how those reports leave a document and where they wait.
+//! - [`Utf16Anchor`]: cheap offset conversion for platforms that count in UTF-16.
 //! - [`WindowSpace`]: the toolkit-side wrapper that places a layout-space client in a window.
 //! - [`SimpleDocument`]: a `String`-backed reference implementation.
 
@@ -18,6 +18,7 @@ mod convert;
 mod geometry;
 mod simple;
 mod types;
+mod utf16;
 mod window_space;
 
 pub use client::{TextInputClient, TextInputClientExt};
@@ -25,7 +26,8 @@ pub use convert::{adjust_offset, adjust_range, clamp_range, floor_char_boundary}
 pub use geometry::{Point, Rect};
 pub use simple::SimpleDocument;
 pub use types::{
-    AutoCapitalize, EnterKeyType, KeyboardState, Movement, Purpose, RangeRect, Selection,
-    TextAction, TextInputTraits, TextInputUpdate, UpdateQueue, UpdateSink,
+    Affinity, AutoCapitalize, Caret, Edit, EnterKeyType, Movement, PendingUpdates, Purpose,
+    RangeRect, Selection, TextAction, TextChange, TextInputTraits, TextInputUpdate, UpdateSink,
 };
+pub use utf16::Utf16Anchor;
 pub use window_space::WindowSpace;

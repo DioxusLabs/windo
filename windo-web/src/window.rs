@@ -327,7 +327,7 @@ impl RootWindow for Window {
 
     fn hide_keyboard(&self) {}
 
-    fn send_ime_update(&self, _: TextInputUpdate) {}
+    fn text_input_changed(&self, _: TextInputUpdate) {}
 
     fn request_ime_update(&self, _: windo_core::window::ImeRequest) -> Result<(), ImeRequestError> {
         Err(ImeRequestError::NotSupported)

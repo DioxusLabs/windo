@@ -39,13 +39,13 @@ impl TextInputClient for Minimal {
     fn set_composition(&mut self, range: Option<Range<usize>>) {
         self.doc.set_composition(range);
     }
-    fn replace(&mut self, range: Range<usize>, text: &str) {
-        self.doc.replace(range, text);
+    fn replace(&mut self, range: Range<usize>, text: &str) -> bool {
+        self.doc.replace(range, text)
     }
     fn rects_for_range(&mut self, range: Range<usize>, sink: &mut dyn FnMut(RangeRect)) {
         self.doc.rects_for_range(range, sink);
     }
-    fn hit_test(&mut self, point: Point) -> Option<usize> {
+    fn hit_test(&mut self, point: Point) -> Option<Caret> {
         self.doc.hit_test(point)
     }
     fn perform_action(&mut self, action: TextAction) -> bool {
@@ -138,7 +138,7 @@ fn default_rect_for_range_is_union_of_lines() {
         (Rect::new(0.0, 20.0, 30.0, 40.0), 4..7),
     ]);
     assert_eq!(c.bounds(), None);
-    assert_eq!(c.offset_for_movement(0, Movement::Forward), None);
+    assert_eq!(c.offset_for_movement(0.into(), Movement::Forward), None);
     assert_eq!(c.traits(), TextInputTraits::default());
 }
 
@@ -304,7 +304,7 @@ fn window_space_transforms_geometry_only() {
     let mut rects = Vec::new();
     w.rects_for_range(0..7, &mut |r| rects.push(r.rect));
     assert_eq!(rects, [Rect::new(100.0, 50.0, 160.0, 90.0), Rect::new(100.0, 90.0, 160.0, 130.0),]);
-    assert_eq!(w.hit_test(Point::new(141.0, 100.0)), Some(6));
+    assert_eq!(w.hit_test(Point::new(141.0, 100.0)), Some(Caret::from(6)));
     assert_eq!(w.bounds(), Some(Rect::new(100.0, 50.0, 160.0, 130.0)));
     w.set_clip(Some(Rect::new(100.0, 50.0, 150.0, 70.0)));
     assert_eq!(w.bounds(), Some(Rect::new(100.0, 50.0, 150.0, 70.0)));
@@ -378,46 +378,205 @@ fn changes_are_reported_in_order() {
     doc.set_selection(Selection::caret(0));
     doc.perform_action(TextAction::Move(Movement::Forward));
     assert_eq!(updates(&record), [
-        TextInputUpdate::TextChanged { range: 3..6, new_len: 2 },
+        TextInputUpdate::TextChanged(TextChange::new(3, "本", "é")),
         TextInputUpdate::SelectionChanged,
         TextInputUpdate::SelectionChanged,
     ]);
     assert!(updates(&record).is_empty());
 
-    // Composing is reported like any other edit; a platform adapter drops what it caused.
+    // Composing is reported like any other edit; a platform adapter recognises what it caused.
     doc.set_composing_text("ni", None);
-    assert_eq!(updates(&record)[0], TextInputUpdate::TextChanged { range: 3..3, new_len: 2 });
+    assert_eq!(updates(&record)[0], TextInputUpdate::TextChanged(TextChange::new(3, "", "ni")));
+
+    // So is the end of a composition.
+    doc.finish_composition();
+    doc.finish_composition();
+    assert_eq!(updates(&record), [TextInputUpdate::CompositionChanged]);
+}
+
+/// A document that reports to a `PendingUpdates`.
+fn tracked(text: &str) -> (SimpleDocument, Arc<Mutex<PendingUpdates>>) {
+    let pending = Arc::new(Mutex::new(PendingUpdates::new()));
+    let mut doc = SimpleDocument::new(text);
+    doc.set_update_sink(UpdateSink::new({
+        let pending = pending.clone();
+        move |update| pending.lock().unwrap().push(update)
+    }));
+    (doc, pending)
 }
 
 #[test]
-fn update_queue_stays_small() {
-    let mut queue = UpdateQueue::new();
-    for _ in 0..10 {
-        queue.push(TextInputUpdate::LayoutChanged);
+fn pending_updates_merge() {
+    let mut pending = PendingUpdates::new();
+    assert!(pending.is_empty());
+    for _ in 0..1000 {
+        pending.push(TextInputUpdate::LayoutChanged);
     }
-    queue.push(TextInputUpdate::SelectionChanged);
-    assert_eq!(queue.pop(), Some(TextInputUpdate::LayoutChanged));
-    assert_eq!(queue.pop(), Some(TextInputUpdate::SelectionChanged));
-    assert!(queue.is_empty());
+    pending.push(TextInputUpdate::SelectionChanged);
+    let taken = pending.take();
+    assert!(taken.layout && taken.selection && !taken.reset);
+    assert!(pending.is_empty());
 
-    // A reset says everything that came before it.
-    queue.push(TextInputUpdate::TextChanged { range: 0..1, new_len: 1 });
-    queue.push(TextInputUpdate::Reset);
-    assert_eq!(queue.pop(), Some(TextInputUpdate::Reset));
-    assert!(queue.is_empty());
+    // A reset says everything that came before it, but not what comes after.
+    pending.push(TextInputUpdate::SelectionChanged);
+    pending.push(TextInputUpdate::Reset);
+    pending.push(TextInputUpdate::LayoutChanged);
+    assert!(pending.reset && pending.layout && !pending.selection);
+    let mut earlier = PendingUpdates::new();
+    earlier.push(TextInputUpdate::TraitsChanged);
+    earlier.append(pending.clone());
+    assert_eq!(earlier, pending);
+}
 
-    for at in 0..2 * UpdateQueue::CAPACITY {
-        queue.push(TextInputUpdate::TextChanged { range: at..at, new_len: 1 });
+#[test]
+fn text_changes_merge_into_the_smallest_change_covering_them() {
+    let edits: &[&[(Range<usize>, &str)]] = &[
+        &[(3..3, "x"), (4..4, "y")],   // typing
+        &[(3..6, ""), (1..3, "")],     // deleting backwards
+        &[(0..1, "😀"), (8..12, "")],  // apart, in order
+        &[(13..14, "zz"), (0..1, "")], // apart, out of order
+        &[(1..6, "😀"), (3..4, "é")],  // the second inside the first
+        &[(3..3, "日"), (0..13, "b")], // the first inside the second
+        &[(0..14, ""), (0..0, "new"), (1..2, "")],
+    ];
+    for edits in edits {
+        let old = "aé日😀bcde";
+        let (mut doc, pending) = tracked(old);
+        for (range, text) in *edits {
+            doc.replace(range.clone(), text);
+        }
+        let change = pending.lock().unwrap().text.clone().unwrap();
+        let new = doc.as_str();
+        // What is outside the change is the same before and after.
+        assert_eq!(old[..change.range.start], new[..change.range.start]);
+        let new_end = change.range.start + change.new_len;
+        assert_eq!(old[change.range.end..], new[new_end..], "{edits:?}");
+        let utf16 = |text: &str| text.encode_utf16().count() as isize;
+        assert_eq!(change.utf16_delta, utf16(new) - utf16(old), "{edits:?}");
     }
-    assert_eq!(queue.pop(), Some(TextInputUpdate::Reset));
+
+    let typed = TextChange::new(3, "", "x");
+    assert_eq!(typed.then(&TextChange::new(4, "", "y")), TextChange::new(3, "", "xy"));
+    assert!(typed.then(&TextChange::everything()).is_everything());
+    assert!(TextChange::everything().then(&typed).is_everything());
+}
+
+#[test]
+fn own_edits_are_acknowledged() {
+    let edits: &[fn(&mut SimpleDocument) -> Edit] = &[
+        |doc| doc.set_composing_text("にほ", Some(0..3)),
+        |doc| doc.compose_in(0..1, "x", None),
+        |doc| doc.commit_text("日本"),
+        |doc| doc.commit_in(2..2, "!"),
+        |doc| doc.finish_composition(),
+        |doc| doc.cancel_composition(),
+        |doc| doc.delete_surrounding(1, 1),
+        |doc| doc.delete_surrounding_utf16(1, 1),
+        |doc| doc.edit(1..2, "", Selection::new(0, 1), None),
+        |doc| doc.edit(100..200, "x", Selection::caret(7), None),
+    ];
+    for (index, edit) in edits.iter().enumerate() {
+        let (mut doc, pending) = tracked("abcde");
+        doc.set_selection(Selection::caret(3));
+        if index > 1 {
+            doc.set_composing_text("z", None);
+        }
+        pending.lock().unwrap().take();
+        let edit = edit(&mut doc);
+        let mut pending = pending.lock().unwrap();
+        pending.acknowledge(&edit, &doc);
+        assert!(pending.is_empty(), "edit {index}: {pending:?}");
+    }
+}
+
+#[test]
+fn what_a_document_does_beyond_the_edit_is_kept() {
+    // It reformats.
+    let (mut doc, pending) = tracked("");
+    let edit = doc.commit_text("ab");
+    doc.replace(0..2, "AB");
+    pending.lock().unwrap().acknowledge(&edit, &doc);
+    // The range and the length are the same, but not the text.
+    assert!(pending.lock().unwrap().text.is_some());
+
+    // It limits the length.
+    let (mut doc, pending) = tracked("");
+    let edit = doc.commit_text("abc");
+    doc.replace(2..3, "");
+    pending.lock().unwrap().acknowledge(&edit, &doc);
+    assert_eq!(pending.lock().unwrap().text, Some(TextChange::new(0, "", "ab")));
+
+    // It refuses the edit.
+    let (doc, pending) = tracked("");
+    let edit = SimpleDocument::new("").commit_text("abc");
+    pending.lock().unwrap().acknowledge(&edit, &doc);
+    assert_eq!(pending.lock().unwrap().text, Some(TextChange::everything()));
+
+    // It switches to another document, or only moves the field.
+    let (mut doc, pending) = tracked("");
+    let edit = doc.commit_text("abc");
+    doc.notify(TextInputUpdate::LayoutChanged);
+    pending.lock().unwrap().acknowledge(&edit, &doc);
+    assert!(pending.lock().unwrap().layout && pending.lock().unwrap().text.is_none());
+    doc.notify(TextInputUpdate::Reset);
+    pending.lock().unwrap().acknowledge(&edit, &doc);
+    assert!(pending.lock().unwrap().reset);
+}
+
+#[test]
+fn utf16_anchor() {
+    let text = MIXED.repeat(200);
+    let mut doc = Minimal::new(&text);
+    let mut anchor = Utf16Anchor::new();
+    let near = doc.utf8_to_utf16(1101);
+    assert_eq!(anchor.to_utf16(&doc, 1101), near);
+
+    // Near the last offset, little is read.
+    doc.bytes_read.set(0);
+    assert_eq!(anchor.to_utf8(&doc, near + 6), 1112);
+    assert_eq!(anchor.to_utf16(&doc, 1101), near);
+    assert!(doc.bytes_read.get() < 2000, "{}", doc.bytes_read.get());
+
+    for offset in (0..=text.len()).rev().step_by(7) {
+        let expected = doc.utf8_to_utf16(offset);
+        assert_eq!(anchor.to_utf16(&doc, offset), expected, "{offset}");
+    }
+    for offset in (0..1200).step_by(7) {
+        let expected = doc.utf16_to_utf8(offset);
+        assert_eq!(anchor.to_utf8(&doc, offset), expected, "{offset}");
+    }
+
+    // It follows changes before, around and after it.
+    for (range, text) in [(0..1, "😀日"), (1000..1101, "x"), (1900..1950, "")] {
+        anchor.to_utf16(&doc, 1050);
+        let range = clamp_range(doc.doc.as_str(), range);
+        let mut updates = PendingUpdates::new();
+        let removed = doc.text(range.clone()).into_owned();
+        updates.push(TextInputUpdate::TextChanged(TextChange::new(range.start, &removed, text)));
+        doc.replace(range, text);
+        anchor.update(&updates);
+        for offset in [1060, 0, doc.len()] {
+            let mut anchor = anchor;
+            let expected = doc.utf8_to_utf16(offset);
+            assert_eq!(anchor.to_utf16(&doc, offset), expected);
+        }
+    }
+}
+
+#[test]
+fn affinity_is_kept() {
+    let mut doc = WindowSpace::new(SimpleDocument::new("abc"));
+    let end_of_line = Caret::new(2, Affinity::Upstream);
+    doc.set_selection(Selection::to_caret(0, end_of_line));
+    assert_eq!(doc.selection().focus_caret(), end_of_line);
+    assert_ne!(doc.selection(), Selection::new(0, 2));
+    assert_eq!(Selection::from(end_of_line), Selection::caret(2).with_affinity(Affinity::Upstream));
 }
 
 #[test]
 fn window_space_reports_its_own_and_inner_changes() {
     let (sink, record) = recorder();
-    let mut document = SimpleDocument::new("abc");
-    document.set_update_sink(sink.clone());
-    let mut field = WindowSpace::new(document);
+    let mut field = WindowSpace::new(SimpleDocument::new("abc"));
     field.set_update_sink(sink);
     field.set_origin(Point::new(5.0, 5.0));
     field.set_origin(Point::new(5.0, 5.0));

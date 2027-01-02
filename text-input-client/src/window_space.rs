@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use crate::client::forward_document_methods;
 use crate::{
-    Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
-    TextInputUpdate, UpdateSink,
+    Caret, Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient,
+    TextInputTraits, TextInputUpdate, UpdateSink,
 };
 
 /// Places a [`TextInputClient`] that reports geometry in its own layout space into window space.
@@ -70,12 +70,6 @@ impl<C: TextInputClient> WindowSpace<C> {
         }
     }
 
-    /// Where the wrapper reports changes to the placement. The wrapped client reports its own
-    /// changes, to a sink of its own. Until this is set they go nowhere.
-    pub fn set_update_sink(&mut self, sink: UpdateSink) {
-        self.updates = sink;
-    }
-
     /// Report a change that neither the wrapped client nor this wrapper can see, such as focus
     /// moving to this field ([`TextInputUpdate::Reset`]).
     pub fn notify(&mut self, update: TextInputUpdate) {
@@ -117,8 +111,16 @@ impl<C: TextInputClient> WindowSpace<C> {
     }
 }
 
+#[deny(clippy::missing_trait_methods)]
 impl<C: TextInputClient> TextInputClient for WindowSpace<C> {
     forward_document_methods!(self => self.inner);
+
+    /// Both the wrapped client and the wrapper, which reports changes to the placement, report to
+    /// `sink`.
+    fn set_update_sink(&mut self, sink: UpdateSink) {
+        self.updates = sink.clone();
+        self.inner.set_update_sink(sink);
+    }
 
     fn rects_for_range(&mut self, range: Range<usize>, sink: &mut dyn FnMut(RangeRect)) {
         let (origin, scale) = (self.origin, self.scale);
@@ -138,6 +140,11 @@ impl<C: TextInputClient> TextInputClient for WindowSpace<C> {
         Some(self.to_window(rect))
     }
 
+    fn caret_rect(&mut self, caret: Caret) -> Option<Rect> {
+        let rect = self.inner.caret_rect(caret)?;
+        Some(self.to_window(rect))
+    }
+
     fn bounds(&mut self) -> Option<Rect> {
         if self.clip.is_some() {
             return self.clip;
@@ -146,7 +153,7 @@ impl<C: TextInputClient> TextInputClient for WindowSpace<C> {
         Some(self.to_window(bounds))
     }
 
-    fn hit_test(&mut self, point: Point) -> Option<usize> {
+    fn hit_test(&mut self, point: Point) -> Option<Caret> {
         let point = self.to_layout(point);
         self.inner.hit_test(point)
     }

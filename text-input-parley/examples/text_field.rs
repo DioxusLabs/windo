@@ -21,8 +21,8 @@ use parley::{
     StyleProperty,
 };
 use text_input_client::{
-    KeyboardState, Point, Selection, TextInputClient, TextInputTraits, TextInputUpdate, UpdateSink,
-    WindowSpace,
+    Point, Selection, TextInputClient, TextInputClientExt, TextInputTraits, TextInputUpdate,
+    UpdateSink, WindowSpace,
 };
 use text_input_parley::PlainEditorClient;
 use vello_cpu::kurbo::{Affine, Rect};
@@ -231,9 +231,8 @@ impl ApplicationHandler for App {
         // From here on the field tells the window, and so the input method, what changes in it.
         let sink = UpdateSink::new({
             let window = window.clone();
-            move |update| window.send_ime_update(update)
+            move |update| window.text_input_changed(update)
         });
-        self.field.inner_mut().set_update_sink(sink.clone());
         self.field.set_update_sink(sink);
         let context = softbuffer::Context::new(window.clone()).expect("a softbuffer context");
         let surface = softbuffer::Surface::new(&context, window.clone()).expect("a surface");
@@ -260,7 +259,18 @@ impl ApplicationHandler for App {
                 self.layout()
             },
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Focused(focused) => self.focused = focused,
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                // The answer of `text_input` is another one now.
+                self.field.notify(TextInputUpdate::Reset);
+            },
+            WindowEvent::KeyboardVisibilityChanged(keyboard) => {
+                // An application with a scrolling document would move the caret out of
+                // `keyboard.occluded` here.
+                if std::env::var_os("TEXT_FIELD_LOG").is_some() {
+                    eprintln!("keyboard {keyboard:?}");
+                }
+            },
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 // The client reports what the key changed; nothing to do here.
@@ -277,20 +287,19 @@ impl ApplicationHandler for App {
                     if let Some(graphics) = &self.graphics {
                         graphics.window.show_keyboard();
                     }
-                    let Some(offset) = self.field.hit_test(Point::new(position.x, position.y))
+                    let Some(caret) = self.field.hit_test(Point::new(position.x, position.y))
                     else {
                         return;
                     };
                     let anchor = if self.modifiers.shift_key() {
                         self.field.selection().anchor
                     } else {
-                        offset
+                        caret.offset
                     };
                     self.drag_anchor = Some(anchor);
-                    self.field.set_selection(Selection::new(anchor, offset));
+                    self.field.set_selection(Selection::to_caret(anchor, caret));
                     // A click ends whatever was being composed.
                     self.field.finish_composition();
-                    self.field.notify(TextInputUpdate::Reset);
                 },
                 ElementState::Released => self.drag_anchor = None,
             },
@@ -298,8 +307,8 @@ impl ApplicationHandler for App {
                 let Some(anchor) = self.drag_anchor else {
                     return;
                 };
-                if let Some(offset) = self.field.hit_test(Point::new(position.x, position.y)) {
-                    let selection = Selection::new(anchor, offset);
+                if let Some(caret) = self.field.hit_test(Point::new(position.x, position.y)) {
+                    let selection = Selection::to_caret(anchor, caret);
                     self.field.set_selection(selection);
                 }
             },
@@ -307,22 +316,12 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn text_input(&mut self, _: WindowId) -> Option<&mut dyn TextInputClient> {
-        // Returning the document is what turns the input method on.
-        self.focused.then_some(&mut self.field as &mut dyn TextInputClient)
-    }
-
-    fn keyboard_visibility_changed(
-        &mut self,
-        _: &dyn ActiveEventLoop,
-        _: WindowId,
-        keyboard: KeyboardState,
-    ) {
-        // An application with a scrolling document would move the caret out of
-        // `keyboard.occluded` here.
-        if std::env::var_os("TEXT_FIELD_LOG").is_some() {
-            eprintln!("keyboard {keyboard:?}");
+    fn text_input(&mut self, _: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) -> bool {
+        // Having a document is what turns the input method on.
+        if self.focused {
+            f(&mut self.field);
         }
+        self.focused
     }
 }
 

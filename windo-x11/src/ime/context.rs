@@ -350,6 +350,17 @@ impl ImeContext {
         xconn.check_errors()
     }
 
+    /// Drop what is being composed.
+    pub(crate) fn reset(&self, xconn: &Arc<XConnection>) {
+        unsafe {
+            // The text that was being composed, which the application already has.
+            let text = (xconn.xlib.XmbResetIC)(self.ic);
+            if !text.is_null() {
+                (xconn.xlib.XFree)(text.cast());
+            }
+        }
+    }
+
     pub fn is_allowed(&self) -> bool {
         self.allowed
     }

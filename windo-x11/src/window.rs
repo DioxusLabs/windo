@@ -74,13 +74,24 @@ impl Window {
             WindowType::Window => {
                 let window = Arc::new(UnownedWindow::new(event_loop, attribs)?);
                 event_loop.windows.borrow_mut().insert(window.id(), Arc::downgrade(&window));
-                let text_input = event_loop.text_input.register(window.id(), {
-                    let window = Arc::downgrade(&window);
-                    move |request| match window.upgrade() {
-                        Some(window) => window.request_ime_update(request),
-                        None => Err(ImeRequestError::NotSupported),
-                    }
-                });
+                let text_input = event_loop.text_input.register_with_reset(
+                    window.id(),
+                    {
+                        let window = Arc::downgrade(&window);
+                        move |request| match window.upgrade() {
+                            Some(window) => window.request_ime_update(request),
+                            None => Err(ImeRequestError::NotSupported),
+                        }
+                    },
+                    {
+                        let window = Arc::downgrade(&window);
+                        move || {
+                            if let Some(window) = window.upgrade() {
+                                window.reset_ime();
+                            }
+                        }
+                    },
+                );
                 Ok(Window(window, text_input))
             },
             WindowType::Popup => Err(CreateWindowError::PopupNotSupported),
@@ -255,8 +266,8 @@ impl CoreWindow for Window {
         self.1.hide_keyboard();
     }
 
-    fn send_ime_update(&self, update: TextInputUpdate) {
-        self.1.send_ime_update(update);
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.1.text_input_changed(update);
     }
 
     fn focus_window(&self) {
@@ -2114,6 +2125,11 @@ impl UnownedWindow {
             .lock()
             .unwrap()
             .send(ImeRequest::Allow(self.xwindow as ffi::Window, allowed));
+    }
+
+    fn reset_ime(&self) {
+        let request = ImeRequest::Reset(self.xwindow as ffi::Window);
+        let _ = self.ime_sender.lock().unwrap().send(request);
     }
 
     #[inline]

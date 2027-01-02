@@ -72,14 +72,14 @@ changelog entry.
   `SafeAreaRegions::KEYBOARD`.
 - Add the `text-input-client` crate with the `TextInputClient` trait: a text document that the
   system's text input reads and edits. It doesn't depend on Windo.
-- Add `ApplicationHandler::text_input()`, which returns the focused text document as a
-  `TextInputClient` for the system to read and edit, instead of using `WindowEvent::Ime` and
+- Add `ApplicationHandler::text_input()`, which lends the system the focused text document as a
+  `TextInputClient` to read and edit, instead of using `WindowEvent::Ime` and
   `Window::request_ime_update()`. See the `text_input` module.
-- Add `Window::send_ime_update()`, to tell the system what changed in a text input document, and
-  `Window::show_keyboard()` and `Window::hide_keyboard()`, to control the on-screen keyboard while
-  the document keeps focus.
-- Add `ApplicationHandler::keyboard_visibility_changed()`, to learn when the on-screen keyboard is
-  shown and what part of the window it covers. No backend calls it yet.
+- Add `Window::text_input_changed()`, to tell the system what changed in a text input document or
+  that another document has focus, and `Window::show_keyboard()` and `Window::hide_keyboard()`, to
+  control the on-screen keyboard while the document keeps focus.
+- Add `WindowEvent::KeyboardVisibilityChanged`, to learn when the on-screen keyboard is shown and
+  what part of the window it covers. No backend sends it yet.
 
 ### Changed
 

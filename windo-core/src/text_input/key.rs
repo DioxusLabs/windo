@@ -1,11 +1,16 @@
 //! Keyboard events as [`TextAction`]s.
 
-use text_input_client::{Movement, TextAction, TextInputClient};
+use text_input_client::{
+    Movement, TextAction, TextInputClient, TextInputClientExt, TextInputTraits,
+};
 
 use crate::event::KeyEvent;
 use crate::keyboard::{Key, ModifiersState, NamedKey};
 
 /// The editing action a key press conventionally means on this platform.
+///
+/// Enter gives [`TextAction::InsertLineBreak`]; whether it means that depends on the document, see
+/// [`apply_key_event`].
 pub fn action_for_key(key: &Key, modifiers: ModifiersState) -> Option<TextAction> {
     let shift = modifiers.shift_key();
     // The modifier for shortcuts, the one for moving by word, and the one for moving to the ends
@@ -13,7 +18,9 @@ pub fn action_for_key(key: &Key, modifiers: ModifiersState) -> Option<TextAction
     let (command, word, far) = if cfg!(target_vendor = "apple") {
         (modifiers.meta_key(), modifiers.alt_key(), modifiers.meta_key())
     } else {
-        (modifiers.control_key(), modifiers.control_key(), false)
+        // Control and Alt together are AltGr, which types text.
+        let control = modifiers.control_key() && !modifiers.alt_key();
+        (control, control, false)
     };
     let directed = |movement| {
         Some(if shift { TextAction::Extend(movement) } else { TextAction::Move(movement) })
@@ -66,8 +73,18 @@ pub fn action_for_key(key: &Key, modifiers: ModifiersState) -> Option<TextAction
     }
 }
 
+/// What an action from [`action_for_key`] means in a field with these traits.
+pub(super) fn action_in_field(action: TextAction, traits: &TextInputTraits) -> TextAction {
+    match action {
+        TextAction::InsertLineBreak if !traits.multiline => TextAction::Submit(traits.enter_key),
+        action => action,
+    }
+}
+
 /// Apply a key press to `client`: an editing action if the key means one, otherwise the text it
 /// produces.
+///
+/// Enter submits a field that does not take line breaks.
 ///
 /// Returns whether the event was used. Events arriving while a composition is in progress
 /// belong to the input method and are left alone, as are key releases.
@@ -80,6 +97,7 @@ pub fn apply_key_event(
         return false;
     }
     if let Some(action) = action_for_key(&event.logical_key, modifiers) {
+        let action = action_in_field(action, &client.traits());
         if client.perform_action(action) {
             return true;
         }
@@ -87,7 +105,8 @@ pub fn apply_key_event(
             return false;
         }
     }
-    if modifiers.control_key() || modifiers.meta_key() {
+    let alt_gr = !cfg!(target_vendor = "apple") && modifiers.alt_key();
+    if (modifiers.control_key() && !alt_gr) || modifiers.meta_key() {
         return false;
     }
     match &event.text {

@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use parley::{FontContext, LayoutContext, PlainEditor};
 use text_input_client::{
-    Movement, Point, Selection, TextAction, TextInputClient, TextInputClientExt, TextInputUpdate,
-    UpdateSink, WindowSpace,
+    Affinity, Caret, Movement, Point, Selection, TextAction, TextChange, TextInputClient,
+    TextInputClientExt, TextInputUpdate, UpdateSink, WindowSpace,
 };
 use text_input_parley::PlainEditorClient;
 
@@ -163,17 +163,17 @@ fn actions() {
 fn movement_queries_do_not_move_the_selection() {
     let mut c = client("foo bar\nbaz");
     c.set_selection(Selection::caret(5));
-    assert_eq!(c.offset_for_movement(5, Movement::DocumentStart), Some(0));
-    assert_eq!(c.offset_for_movement(5, Movement::DocumentEnd), Some(11));
-    assert_eq!(c.offset_for_movement(0, Movement::PageDown), None);
+    assert_eq!(c.offset_for_movement(5.into(), Movement::DocumentStart), Some(0.into()));
+    assert_eq!(c.offset_for_movement(5.into(), Movement::DocumentEnd), Some(11.into()));
+    assert_eq!(c.offset_for_movement(0.into(), Movement::PageDown), None);
     if has_fonts(&mut c) {
         c.set_selection(Selection::caret(5));
-        assert_eq!(c.offset_for_movement(5, Movement::Forward), Some(6));
-        assert_eq!(c.offset_for_movement(5, Movement::Backward), Some(4));
-        assert_eq!(c.offset_for_movement(5, Movement::ParagraphStart), Some(0));
-        assert_eq!(c.offset_for_movement(5, Movement::ParagraphEnd), Some(7));
-        assert_eq!(c.offset_for_movement(5, Movement::WordBackward), Some(4));
-        assert_eq!(c.offset_for_movement(9, Movement::Up), Some(1));
+        assert_eq!(c.offset_for_movement(5.into(), Movement::Forward), Some(6.into()));
+        assert_eq!(c.offset_for_movement(5.into(), Movement::Backward), Some(4.into()));
+        assert_eq!(c.offset_for_movement(5.into(), Movement::ParagraphStart), Some(0.into()));
+        assert_eq!(c.offset_for_movement(5.into(), Movement::ParagraphEnd), Some(7.into()));
+        assert_eq!(c.offset_for_movement(5.into(), Movement::WordBackward), Some(4.into()));
+        assert_eq!(c.offset_for_movement(9.into(), Movement::Up), Some(1.into()));
     }
     assert_eq!(c.selection(), Selection::caret(5));
 }
@@ -210,10 +210,10 @@ fn geometry() {
     for offset in [0, 1, 3, 4, 5, 7, 8] {
         let caret = c.rect_for_range(offset..offset).unwrap();
         let point = Point::new(caret.x0, (caret.y0 + caret.y1) / 2.0);
-        assert_eq!(c.hit_test(point), Some(offset));
+        assert_eq!(c.hit_test(point), Some(offset.into()));
     }
-    assert_eq!(c.hit_test(Point::new(-50.0, -50.0)), Some(0));
-    assert_eq!(c.hit_test(Point::new(1e6, 1e6)), Some(8));
+    assert_eq!(c.hit_test(Point::new(-50.0, -50.0)), Some(0.into()));
+    assert_eq!(c.hit_test(Point::new(1e6, 1e6)), Some(8.into()));
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn window_space_geometry() {
     assert_eq!(rect.x0, 40.0 + 2.0 * local.x0);
     assert_eq!(rect.y1, 30.0 + 2.0 * local.y1);
     let middle = Point::new(rect.x0 + 1.0, (rect.y0 + rect.y1) / 2.0);
-    assert_eq!(w.hit_test(middle), Some(1));
+    assert_eq!(w.hit_test(middle), Some(1.into()));
     // Edits through the wrapper reach the editor.
     w.commit_text("日");
     assert_eq!(w.inner().editor().raw_text(), "日abc");
@@ -273,7 +273,7 @@ fn changes_are_reported() {
     let record = record(&mut c);
 
     c.replace(3..6, "é");
-    assert_eq!(updates(&record), [TextInputUpdate::TextChanged { range: 3..6, new_len: 2 }]);
+    assert_eq!(updates(&record), [TextInputUpdate::TextChanged(TextChange::new(3, "本", "é"))]);
 
     // Actions are one change each, with the range that the editor chose.
     c.set_selection(Selection::caret(5));
@@ -284,14 +284,55 @@ fn changes_are_reported() {
     assert!(c.perform_action(TextAction::SelectAll));
     assert_eq!(updates(&record), [
         TextInputUpdate::SelectionChanged,
-        TextInputUpdate::TextChanged { range: 3..5, new_len: 0 },
-        TextInputUpdate::TextChanged { range: 3..6, new_len: 0 },
+        TextInputUpdate::TextChanged(TextChange::new(3, "é", "")),
+        TextInputUpdate::TextChanged(TextChange::new(3, "語", "")),
         TextInputUpdate::SelectionChanged,
-        TextInputUpdate::TextChanged { range: 0..3, new_len: 1 },
+        TextInputUpdate::TextChanged(TextChange::new(0, "日", "\n")),
         TextInputUpdate::SelectionChanged,
     ]);
     assert_eq!(c.text(0..c.len()), "\n");
 
     c.notify(TextInputUpdate::LayoutChanged);
     assert_eq!(updates(&record), [TextInputUpdate::LayoutChanged]);
+}
+
+#[test]
+fn carets_at_a_soft_wrap() {
+    let mut c = client("aaaa bbbb");
+    if !has_fonts(&mut c) {
+        return;
+    }
+    let width = c.rect_for_range(0..7).unwrap().width();
+    c.editor_mut().set_width(Some(width as f32));
+    let (start, end) = (Caret::from(5), Caret::new(5, Affinity::Upstream));
+
+    // The same offset in two places.
+    let (upper, lower) = (c.caret_rect(end).unwrap(), c.caret_rect(start).unwrap());
+    assert!(upper.y0 < lower.y0 && upper.x0 > lower.x0, "{upper:?} {lower:?}");
+    assert_eq!(c.rect_for_range(5..5), Some(lower));
+
+    // Movements and hit tests say which.
+    assert_eq!(c.offset_for_movement(2.into(), Movement::LineEnd), Some(end));
+    assert_eq!(c.offset_for_movement(7.into(), Movement::LineStart), Some(start));
+    assert_eq!(c.offset_for_movement(end, Movement::LineStart), Some(0.into()));
+    assert_eq!(c.offset_for_movement(start, Movement::LineEnd), Some(9.into()));
+    assert_eq!(c.offset_for_movement(start, Movement::Up), Some(0.into()));
+    assert_eq!(c.hit_test(Point::new(1e6, upper.y0 + 1.0)), Some(end));
+    assert_eq!(c.hit_test(Point::new(0.0, lower.y0 + 1.0)), Some(start));
+
+    // The selection keeps it, and a change of only the affinity is a change.
+    let record = record(&mut c);
+    c.set_selection(start.into());
+    assert_eq!(updates(&record), [TextInputUpdate::SelectionChanged]);
+    c.set_selection(Selection::from(end));
+    assert_eq!(c.selection(), Selection::from(end));
+    assert_eq!(updates(&record), [TextInputUpdate::SelectionChanged]);
+    c.perform_action(TextAction::Move(Movement::LineStart));
+    assert_eq!(c.selection(), Selection::caret(0));
+    c.perform_action(TextAction::Extend(Movement::LineEnd));
+    assert_eq!(c.selection(), Selection::to_caret(0, end));
+
+    // Where it makes no difference it is left out.
+    c.set_selection(Selection::from(Caret::new(2, Affinity::Upstream)));
+    assert_eq!(c.selection(), Selection::caret(2));
 }

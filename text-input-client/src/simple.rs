@@ -2,8 +2,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::{
-    Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
-    TextInputUpdate, UpdateSink, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
+    Caret, Movement, Point, RangeRect, Rect, Selection, TextAction, TextChange, TextInputClient,
+    TextInputClientExt, TextInputTraits, TextInputUpdate, UpdateSink, adjust_offset, adjust_range,
+    clamp_range, floor_char_boundary,
 };
 
 /// A minimal [`TextInputClient`] backed by a `String`.
@@ -47,11 +48,6 @@ impl SimpleDocument {
 
     pub fn as_str(&self) -> &str {
         &self.text
-    }
-
-    /// Where the document reports its changes. Until this is set they go nowhere.
-    pub fn set_update_sink(&mut self, sink: UpdateSink) {
-        self.updates = sink;
     }
 
     /// Report a change that the document cannot see itself, such as to [`traits`](Self::traits)
@@ -120,10 +116,13 @@ impl TextInputClient for SimpleDocument {
     }
 
     fn set_selection(&mut self, selection: Selection) {
-        self.set_selection_recorded(Selection::new(
-            floor_char_boundary(&self.text, selection.anchor),
-            floor_char_boundary(&self.text, selection.focus),
-        ));
+        self.set_selection_recorded(
+            Selection::new(
+                floor_char_boundary(&self.text, selection.anchor),
+                floor_char_boundary(&self.text, selection.focus),
+            )
+            .with_affinity(selection.affinity),
+        );
     }
 
     fn composition(&self) -> Option<Range<usize>> {
@@ -131,18 +130,21 @@ impl TextInputClient for SimpleDocument {
     }
 
     fn set_composition(&mut self, range: Option<Range<usize>>) {
-        self.composition =
+        let range =
             range.map(|range| clamp_range(&self.text, range)).filter(|range| !range.is_empty());
+        if range != self.composition {
+            self.composition = range;
+            self.updates.send(TextInputUpdate::CompositionChanged);
+        }
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str) {
+    fn replace(&mut self, range: Range<usize>, text: &str) -> bool {
         let range = clamp_range(&self.text, range);
         if range.is_empty() && text.is_empty() {
-            return;
+            return true;
         }
+        let change = TextChange::new(range.start, &self.text[range.clone()], text);
         self.text.replace_range(range.clone(), text);
-        self.updates
-            .send(TextInputUpdate::TextChanged { range: range.clone(), new_len: text.len() });
         self.selection = Selection::new(
             adjust_offset(self.selection.anchor, &range, text.len()),
             adjust_offset(self.selection.focus, &range, text.len()),
@@ -152,6 +154,8 @@ impl TextInputClient for SimpleDocument {
             .take()
             .map(|composition| adjust_range(&composition, &range, text.len()))
             .filter(|composition| !composition.is_empty());
+        self.updates.send(TextInputUpdate::TextChanged(change));
+        true
     }
 
     fn begin_batch(&mut self) {
@@ -160,6 +164,10 @@ impl TextInputClient for SimpleDocument {
 
     fn end_batch(&mut self) {
         self.batch_depth = self.batch_depth.saturating_sub(1);
+    }
+
+    fn set_update_sink(&mut self, sink: UpdateSink) {
+        self.updates = sink;
     }
 
     fn rects_for_range(&mut self, range: Range<usize>, sink: &mut dyn FnMut(RangeRect)) {
@@ -171,16 +179,13 @@ impl TextInputClient for SimpleDocument {
             let end = range.end.min(row.end);
             let (row_index, col) = self.row_col(pos);
             let cols = self.text[pos..end].chars().count();
-            sink(RangeRect {
-                rect: Rect::new(
-                    col as f64 * w,
-                    row_index as f64 * h,
-                    (col + cols) as f64 * w,
-                    (row_index + 1) as f64 * h,
-                ),
-                range: pos..end,
-                rtl: false,
-            });
+            let rect = Rect::new(
+                col as f64 * w,
+                row_index as f64 * h,
+                (col + cols) as f64 * w,
+                (row_index + 1) as f64 * h,
+            );
+            sink(RangeRect::new(rect, pos..end, false));
             if range.end <= row.end {
                 break;
             }
@@ -195,7 +200,7 @@ impl TextInputClient for SimpleDocument {
         Some(Rect::new(0.0, 0.0, cols as f64 * w, rows as f64 * h))
     }
 
-    fn hit_test(&mut self, point: Point) -> Option<usize> {
+    fn hit_test(&mut self, point: Point) -> Option<Caret> {
         let (w, h) = self.cell;
         let row_count = self.text.split('\n').count();
         let row_index = ((point.y / h).floor().max(0.0) as usize).min(row_count - 1);
@@ -203,18 +208,17 @@ impl TextInputClient for SimpleDocument {
         for (index, row) in self.text.split('\n').enumerate() {
             if index == row_index {
                 let col = (point.x / w).round().max(0.0) as usize;
-                return Some(
-                    offset + row.char_indices().nth(col).map_or(row.len(), |(byte, _)| byte),
-                );
+                let byte = row.char_indices().nth(col).map_or(row.len(), |(byte, _)| byte);
+                return Some(Caret::from(offset + byte));
             }
             offset += row.len() + 1;
         }
         None
     }
 
-    fn offset_for_movement(&mut self, from: usize, movement: Movement) -> Option<usize> {
-        let from = floor_char_boundary(&self.text, from);
-        Some(match movement {
+    fn offset_for_movement(&mut self, from: Caret, movement: Movement) -> Option<Caret> {
+        let from = floor_char_boundary(&self.text, from.offset);
+        let offset = match movement {
             Movement::Backward | Movement::Left => {
                 self.text[..from].char_indices().next_back().map_or(0, |(i, _)| i)
             },
@@ -234,38 +238,40 @@ impl TextInputClient for SimpleDocument {
                 if y < 0.0 || y > self.bounds()?.y1 {
                     return None;
                 }
-                self.hit_test(Point::new(caret.x0, y))?
+                self.hit_test(Point::new(caret.x0, y))?.offset
             },
             _ => return None,
-        })
+        };
+        Some(Caret::from(offset))
     }
 
     fn perform_action(&mut self, action: TextAction) -> bool {
         match action {
             TextAction::Move(movement) => {
                 let selection = self.selection;
-                let offset = if !selection.is_collapsed()
+                let caret = if !selection.is_collapsed()
                     && matches!(movement, Movement::Backward | Movement::Left)
                 {
-                    selection.start()
+                    Caret::from(selection.start())
                 } else if !selection.is_collapsed()
                     && matches!(movement, Movement::Forward | Movement::Right)
                 {
-                    selection.end()
+                    Caret::from(selection.end())
                 } else {
-                    match self.offset_for_movement(selection.focus, movement) {
-                        Some(offset) => offset,
+                    match self.offset_for_movement(selection.focus_caret(), movement) {
+                        Some(caret) => caret,
                         None => return false,
                     }
                 };
-                self.set_selection_recorded(Selection::caret(offset));
+                self.set_selection_recorded(Selection::from(caret));
                 true
             },
             TextAction::Extend(movement) => {
-                let Some(focus) = self.offset_for_movement(self.selection.focus, movement) else {
+                let from = self.selection.focus_caret();
+                let Some(focus) = self.offset_for_movement(from, movement) else {
                     return false;
                 };
-                self.set_selection_recorded(Selection::new(self.selection.anchor, focus));
+                self.set_selection_recorded(Selection::to_caret(self.selection.anchor, focus));
                 true
             },
             TextAction::Delete(movement) => {
@@ -274,10 +280,11 @@ impl TextInputClient for SimpleDocument {
                 }
                 let mut range = self.selection.range();
                 if range.is_empty() {
-                    let Some(to) = self.offset_for_movement(range.start, movement) else {
+                    let from = self.selection.focus_caret();
+                    let Some(to) = self.offset_for_movement(from, movement) else {
                         return false;
                     };
-                    range = range.start.min(to)..range.start.max(to);
+                    range = range.start.min(to.offset)..range.start.max(to.offset);
                 }
                 self.replace(range.clone(), "");
                 self.set_selection_recorded(Selection::caret(range.start));

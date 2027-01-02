@@ -178,7 +178,7 @@ impl CoreWindow for Window {
 
     fn hide_keyboard(&self) {}
 
-    fn send_ime_update(&self, _: TextInputUpdate) {}
+    fn text_input_changed(&self, _: TextInputUpdate) {}
 
     #[inline]
     fn primary_monitor(&self) -> Option<CoreMonitorHandle> {

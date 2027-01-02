@@ -1,9 +1,42 @@
-use core::ops::Range;
-use std::collections::VecDeque;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
-use crate::Rect;
+use crate::{Rect, TextInputClient};
+
+/// Which of the two lines a caret belongs to at a soft wrap.
+///
+/// The end of one visual line and the start of the next are the same offset there, and the same
+/// goes for the two sides of a change in text direction. Everywhere else it makes no difference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Affinity {
+    /// The caret belongs to the text after it: at a soft wrap, the start of the lower line.
+    #[default]
+    Downstream,
+    /// The caret belongs to the text before it: at a soft wrap, the end of the upper line.
+    Upstream,
+}
+
+/// A caret position: a UTF-8 byte offset into the document and its [`Affinity`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Caret {
+    pub offset: usize,
+    pub affinity: Affinity,
+}
+
+impl Caret {
+    pub const fn new(offset: usize, affinity: Affinity) -> Self {
+        Self { offset, affinity }
+    }
+}
+
+impl From<usize> for Caret {
+    /// A caret that belongs to the text after it.
+    fn from(offset: usize) -> Self {
+        Self::new(offset, Affinity::Downstream)
+    }
+}
 
 /// A selection: a range with a direction.
 ///
@@ -11,19 +44,38 @@ use crate::Rect;
 /// moves (where the caret is drawn). Both are UTF-8 byte offsets into the document. A collapsed
 /// selection (`anchor == focus`) is a caret.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Selection {
     pub anchor: usize,
     pub focus: usize,
+    /// The affinity of the caret at `focus`.
+    pub affinity: Affinity,
 }
 
 impl Selection {
+    /// A selection whose caret belongs to the text after it.
     pub const fn new(anchor: usize, focus: usize) -> Self {
-        Self { anchor, focus }
+        Self { anchor, focus, affinity: Affinity::Downstream }
     }
 
-    /// A collapsed selection.
+    /// A collapsed selection whose caret belongs to the text after it.
     pub const fn caret(offset: usize) -> Self {
-        Self { anchor: offset, focus: offset }
+        Self::new(offset, offset)
+    }
+
+    /// The selection from `anchor` to the caret `focus`.
+    pub const fn to_caret(anchor: usize, focus: Caret) -> Self {
+        Self { anchor, focus: focus.offset, affinity: focus.affinity }
+    }
+
+    pub const fn with_affinity(mut self, affinity: Affinity) -> Self {
+        self.affinity = affinity;
+        self
+    }
+
+    /// The caret at `focus`.
+    pub const fn focus_caret(&self) -> Caret {
+        Caret::new(self.focus, self.affinity)
     }
 
     pub const fn is_collapsed(&self) -> bool {
@@ -52,9 +104,16 @@ impl From<Range<usize>> for Selection {
     }
 }
 
+impl From<Caret> for Selection {
+    fn from(caret: Caret) -> Self {
+        Self::to_caret(caret.offset, caret)
+    }
+}
+
 /// One rectangle of the geometry of a text range, as produced by
 /// [`TextInputClient::rects_for_range`](crate::TextInputClient::rects_for_range).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct RangeRect {
     /// The rectangle.
     pub rect: Rect,
@@ -64,11 +123,19 @@ pub struct RangeRect {
     pub rtl: bool,
 }
 
+impl RangeRect {
+    pub const fn new(rect: Rect, range: Range<usize>, rtl: bool) -> Self {
+        Self { rect, range, rtl }
+    }
+}
+
 /// A caret movement, used both to [move, extend or delete](TextAction) and to
 /// [query](crate::TextInputClient::offset_for_movement) where such a movement would end up.
 ///
-/// `Left`/`Right`/`Up`/`Down` and the `Word*`/`Line*` variants are visual and depend on layout;
-/// `Backward`/`Forward` and the `Paragraph*`/`Document*` variants are logical.
+/// The variants named after a direction on screen (`Left`, `Right`, `Up`, `Down`, `WordLeft`,
+/// `WordRight`, `Page*`) and the `Line*` variants are visual and depend on layout. `Backward`,
+/// `Forward`, `WordBackward`, `WordForward` and the `Paragraph*` and `Document*` variants are
+/// logical.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Movement {
@@ -229,77 +296,206 @@ impl Default for TextInputTraits {
     }
 }
 
+/// The replacement of one range of text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextChange {
+    /// The replaced byte range, in the document before the change.
+    pub range: Range<usize>,
+    /// The length in bytes of the text now in its place.
+    pub new_len: usize,
+    /// How many UTF-16 code units longer the document became (negative: shorter).
+    ///
+    /// This is what an adapter that counts in UTF-16 cannot find out afterwards: in the changed
+    /// document it can only look up where the new text ends. The replaced range ended at that
+    /// offset minus this.
+    pub utf16_delta: isize,
+}
+
+impl TextChange {
+    /// The replacement of `removed`, the text that was at `start`, with `inserted`.
+    pub fn new(start: usize, removed: &str, inserted: &str) -> Self {
+        let utf16 = |text: &str| text.chars().map(char::len_utf16).sum::<usize>() as isize;
+        Self {
+            range: start..start + removed.len(),
+            new_len: inserted.len(),
+            utf16_delta: utf16(inserted) - utf16(removed),
+        }
+    }
+
+    /// An unknown change: any of the text may be different. Prefer [`new`](Self::new), since input
+    /// methods can keep little of their state across this one.
+    pub const fn everything() -> Self {
+        Self { range: 0..usize::MAX, new_len: usize::MAX, utf16_delta: 0 }
+    }
+
+    /// Whether this is [`everything`](Self::everything), whose other fields say nothing.
+    pub fn is_everything(&self) -> bool {
+        self.range.end == usize::MAX
+    }
+
+    /// The smallest single change that covers this one followed by `next`.
+    #[must_use]
+    pub fn then(&self, next: &Self) -> Self {
+        if self.is_everything() || next.is_everything() {
+            return Self::everything();
+        }
+        // The end of what this inserted, in the document that `next` changes.
+        let inserted_end = self.range.start + self.new_len;
+        let start = self.range.start.min(next.range.start);
+        // The end of the combined change in the document between the two.
+        let end = inserted_end.max(next.range.end);
+        Self {
+            range: start..self.range.end + (end - inserted_end),
+            new_len: end - start - next.range.len() + next.new_len,
+            utf16_delta: self.utf16_delta + next.utf16_delta,
+        }
+    }
+}
+
 /// A change to the state that the system reads through
 /// [`TextInputClient`](crate::TextInputClient), as reported to the system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextInputUpdate {
-    /// The text changed. `range` is the replaced byte range in the old document and `new_len`
-    /// the byte length of the text now in its place.
-    ///
-    /// A single contiguous change is enough for every platform: report the smallest range
-    /// covering all edits (or `0..old_len` if unknown).
-    TextChanged { range: Range<usize>, new_len: usize },
+    /// The text changed. The selection and the composition may have changed with it: they need no
+    /// report of their own.
+    TextChanged(TextChange),
     /// The selection changed.
     SelectionChanged,
+    /// The composition changed or ended without the text changing, for example because the user
+    /// clicked elsewhere while composing. The input method abandons what it was composing if
+    /// there is no composition any more.
+    CompositionChanged,
     /// Geometry changed (scroll, resize, reflow, window-space offset or scale) without the text
     /// or selection changing.
     LayoutChanged,
     /// [`TextInputClient::traits`](crate::TextInputClient::traits) changed.
     TraitsChanged,
-    /// The document was replaced wholesale, or the application abandoned the composition (for
-    /// example the user clicked elsewhere while composing). The input method must discard its
-    /// state. The application is expected to have ended its composition already.
+    /// The system has a different document to work with: another text field got focus, none has
+    /// focus any more, or the content was replaced by something unrelated. The input method
+    /// discards all its state, which the user can notice, so this is not for edits.
     Reset,
 }
 
-/// The changes reported for a document that the system has not acted on yet. A window keeps
-/// one, and an [`UpdateSink`] typically ends in it.
+/// What was reported of a document that the system has not acted on yet. A window keeps one, and
+/// an [`UpdateSink`] typically ends in it.
 ///
-/// It stays small without being drained: a change that says nothing new is dropped, a
-/// [`Reset`](TextInputUpdate::Reset) replaces everything before it, and so does reaching
-/// [`CAPACITY`](Self::CAPACITY).
-#[derive(Clone, Debug, Default)]
-pub struct UpdateQueue(VecDeque<TextInputUpdate>);
+/// Reports are merged as they come in, so this stays small without being drained.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PendingUpdates {
+    /// All changes to the text, as one.
+    pub text: Option<TextChange>,
+    /// [`TextInputUpdate::SelectionChanged`] was reported.
+    pub selection: bool,
+    /// [`TextInputUpdate::CompositionChanged`] was reported.
+    pub composition: bool,
+    /// [`TextInputUpdate::LayoutChanged`] was reported.
+    pub layout: bool,
+    /// [`TextInputUpdate::TraitsChanged`] was reported.
+    pub traits: bool,
+    /// [`TextInputUpdate::Reset`] was reported, which makes what came before it irrelevant.
+    pub reset: bool,
+}
 
-impl UpdateQueue {
-    /// The number of changes kept before they are summarised as one `Reset`.
-    pub const CAPACITY: usize = 64;
-
+impl PendingUpdates {
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Record a change.
     pub fn push(&mut self, update: TextInputUpdate) {
-        let repeated = !matches!(update, TextInputUpdate::TextChanged { .. })
-            && self.0.back() == Some(&update);
-        if repeated {
-            return;
-        }
-        if update == TextInputUpdate::Reset || self.0.len() >= Self::CAPACITY {
-            self.0.clear();
-            self.0.push_back(TextInputUpdate::Reset);
-        } else {
-            self.0.push_back(update);
+        match update {
+            TextInputUpdate::TextChanged(change) => {
+                self.text = Some(match &self.text {
+                    Some(text) => text.then(&change),
+                    None => change,
+                });
+            },
+            TextInputUpdate::SelectionChanged => self.selection = true,
+            TextInputUpdate::CompositionChanged => self.composition = true,
+            TextInputUpdate::LayoutChanged => self.layout = true,
+            TextInputUpdate::TraitsChanged => self.traits = true,
+            TextInputUpdate::Reset => *self = Self { reset: true, ..Self::default() },
         }
     }
 
-    /// The oldest change that was recorded and not taken yet.
-    pub fn pop(&mut self) -> Option<TextInputUpdate> {
-        self.0.pop_front()
+    /// Record everything in `later`, which was reported after what is recorded here.
+    pub fn append(&mut self, later: Self) {
+        if later.reset {
+            *self = later;
+            return;
+        }
+        if let Some(change) = later.text {
+            self.push(TextInputUpdate::TextChanged(change));
+        }
+        self.selection |= later.selection;
+        self.composition |= later.composition;
+        self.layout |= later.layout;
+        self.traits |= later.traits;
+    }
+
+    /// Take what was recorded, leaving nothing.
+    pub fn take(&mut self) -> Self {
+        std::mem::take(self)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        *self == Self::default()
     }
+
+    /// Drop the reports that `edit`, which the input method asked for, accounts for.
+    ///
+    /// These are the updates reported while `edit` was made. What remains is what the document
+    /// did beyond that, such as filtering or reformatting the text, and has to be passed on to
+    /// the input method like any other change.
+    pub fn acknowledge(&mut self, edit: &Edit, client: &dyn TextInputClient) {
+        if self.reset {
+            return;
+        }
+        let as_asked = match &edit.text {
+            _ if self.text != edit.text => false,
+            Some(change) => {
+                let end = change.range.start + change.new_len;
+                client.text(change.range.start..end) == edit.inserted
+            },
+            None => true,
+        };
+        if !as_asked {
+            // A document that didn't change is one that refused the edit.
+            self.text.get_or_insert(TextChange::everything());
+            return;
+        }
+        self.text = None;
+        // The caret's affinity is the document's to choose.
+        let (selection, wanted) = (client.selection(), edit.selection);
+        self.selection = (selection.anchor, selection.focus) != (wanted.anchor, wanted.focus);
+        self.composition = client.composition() != edit.composition;
+    }
+}
+
+/// An edit as the input method asked for it: what the document looks like if it did exactly that.
+///
+/// The edits of [`TextInputClientExt`](crate::TextInputClientExt) return one, for
+/// [`PendingUpdates::acknowledge`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Edit {
+    pub text: Option<TextChange>,
+    /// The text that is in the changed range after the edit.
+    pub inserted: String,
+    /// The selection after the edit.
+    pub selection: Selection,
+    /// The composition after the edit.
+    pub composition: Option<Range<usize>>,
 }
 
 /// Where a document reports its changes: a function that hands them to the system.
 ///
 /// A document reports every change, whoever made it: a replacement as
 /// [`TextChanged`](TextInputUpdate::TextChanged), a moved caret as
-/// [`SelectionChanged`](TextInputUpdate::SelectionChanged), and so on. The system drops the
+/// [`SelectionChanged`](TextInputUpdate::SelectionChanged), and so on. The system recognises the
 /// reports of the changes it made itself.
 ///
 /// The function is called while the document is being changed, so it must only record the
@@ -328,28 +524,5 @@ impl UpdateSink {
 impl fmt::Debug for UpdateSink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(if self.0.is_some() { "UpdateSink(..)" } else { "UpdateSink(None)" })
-    }
-}
-
-/// The state of the on-screen keyboard of a window.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct KeyboardState {
-    /// Whether the keyboard is on screen.
-    pub visible: bool,
-    /// The part of the window that the keyboard covers and that the application should scroll
-    /// or pad its content out of, in the space the document reports its geometry in.
-    ///
-    /// `None` while [`visible`](Self::visible) means that the keyboard is shown but there is
-    /// no such part: it is outside the window, or it is a floating (undocked) keyboard, such
-    /// as the floating keyboard of an iPad, which the user can move and whose position the
-    /// platform does not report. A floating keyboard is not told apart from a docked one in
-    /// any other way.
-    pub occluded: Option<Rect>,
-}
-
-impl KeyboardState {
-    pub const fn new(visible: bool, occluded: Option<Rect>) -> Self {
-        Self { visible, occluded }
     }
 }

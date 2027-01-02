@@ -3,10 +3,10 @@
 //! [`PlainEditorClient`] bundles an editor with the font and layout contexts it needs to
 //! re-layout after an edit. Each of the three can be owned or borrowed:
 //!
-//! - an application that needs a long-lived `&mut dyn TextInputClient` (which is what the windowing
-//!   layer asks for) stores a `PlainEditorClient<T>` that owns all three;
+//! - an application with one text field stores a `PlainEditorClient<T>` that owns all three;
 //! - a toolkit that shares its contexts between widgets builds a short-lived `PlainEditorClient<T,
-//!   &mut PlainEditor<T>, &mut FontContext, &mut LayoutContext<T>>`.
+//!   &mut PlainEditor<T>, &mut FontContext, &mut LayoutContext<T>>` whenever the windowing layer
+//!   asks for the document.
 //!
 //! Geometry is reported in the editor's layout space. Wrap the client in
 //! [`text_input_client::WindowSpace`] to place it in a window.
@@ -18,12 +18,13 @@ use std::marker::PhantomData;
 use std::ops::Range;
 
 use parley::{
-    Affinity, Brush, Cursor, FontContext, LayoutContext, PlainEditor, PlainEditorDriver,
+    Brush, Cursor, FontContext, LayoutContext, PlainEditor, PlainEditorDriver,
     Selection as ParleySelection,
 };
 use text_input_client::{
-    Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputClient, TextInputTraits,
-    TextInputUpdate, UpdateSink, adjust_offset, adjust_range, clamp_range, floor_char_boundary,
+    Affinity, Caret, Movement, Point, RangeRect, Rect, Selection, TextAction, TextChange,
+    TextInputClient, TextInputTraits, TextInputUpdate, UpdateSink, adjust_offset, adjust_range,
+    clamp_range, floor_char_boundary,
 };
 
 /// A [`PlainEditor`] together with the contexts it lays out with, as a [`TextInputClient`].
@@ -83,15 +84,10 @@ where
     }
 
     /// Where the client reports its changes, typically the window's
-    /// `send_ime_update`. Until this is set they go nowhere.
+    /// `text_input_changed`. Until this is set they go nowhere.
     pub fn with_update_sink(mut self, sink: UpdateSink) -> Self {
         self.updates = sink;
         self
-    }
-
-    /// See [`with_update_sink`](Self::with_update_sink).
-    pub fn set_update_sink(&mut self, sink: UpdateSink) {
-        self.updates = sink;
     }
 
     /// Report a change made other than through [`TextInputClient`]: to the editor directly
@@ -108,11 +104,34 @@ where
     }
 }
 
-/// A cursor at a byte index with the affinity `PlainEditor` itself uses.
-fn cursor_at<T: Brush>(editor: &PlainEditor<T>, index: usize) -> Option<Cursor> {
-    let affinity =
-        if index >= editor.raw_text().len() { Affinity::Upstream } else { Affinity::Downstream };
-    Some(Cursor::from_byte_index(editor.try_layout()?, index, affinity))
+/// The Parley cursor for a caret.
+fn to_cursor<T: Brush>(editor: &PlainEditor<T>, caret: Caret) -> Option<Cursor> {
+    let affinity = match caret.affinity {
+        // There is no text after the end for the caret to belong to.
+        _ if caret.offset >= editor.raw_text().len() => parley::Affinity::Upstream,
+        Affinity::Upstream => parley::Affinity::Upstream,
+        Affinity::Downstream => parley::Affinity::Downstream,
+    };
+    Some(Cursor::from_byte_index(editor.try_layout()?, caret.offset, affinity))
+}
+
+/// The caret for a Parley cursor.
+///
+/// Parley's cursors also record an affinity where it makes no difference, which depends on how
+/// they got there. That is left out, so that carets in the same place are equal.
+fn to_caret<T: Brush>(editor: &PlainEditor<T>, cursor: Cursor) -> Caret {
+    let downstream = Caret::from(cursor.index());
+    if cursor.affinity() == parley::Affinity::Downstream {
+        return downstream;
+    }
+    match (editor.try_layout(), to_cursor(editor, downstream)) {
+        (Some(layout), Some(other))
+            if cursor.geometry(layout, 0.0) != other.geometry(layout, 0.0) =>
+        {
+            Caret::new(cursor.index(), Affinity::Upstream)
+        },
+        _ => downstream,
+    }
 }
 
 fn to_rect(bbox: parley::BoundingBox) -> Rect {
@@ -137,18 +156,15 @@ where
 
     fn selection(&self) -> Selection {
         let selection = self.editor().raw_selection();
-        Selection::new(selection.anchor().index(), selection.focus().index())
+        Selection::to_caret(selection.anchor().index(), to_caret(self.editor(), selection.focus()))
     }
 
     fn set_selection(&mut self, selection: Selection) {
-        let text = self.editor().raw_text();
-        let anchor = floor_char_boundary(text, selection.anchor);
-        let focus = floor_char_boundary(text, selection.focus);
-        if Selection::new(anchor, focus) == self.selection() {
-            return;
+        let old = self.selection();
+        self.select(selection);
+        if self.selection() != old {
+            self.updates.send(TextInputUpdate::SelectionChanged);
         }
-        self.driver().select_byte_range(anchor, focus);
-        self.updates.send(TextInputUpdate::SelectionChanged);
     }
 
     fn composition(&self) -> Option<Range<usize>> {
@@ -166,13 +182,15 @@ where
             Some(range) => self.driver().set_compose_byte_range(range.start, range.end),
             None => self.driver().finish_compose(),
         }
+        self.updates.send(TextInputUpdate::CompositionChanged);
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str) {
+    fn replace(&mut self, range: Range<usize>, text: &str) -> bool {
         let range = clamp_range(self.editor().raw_text(), range);
         if range.is_empty() && text.is_empty() {
-            return;
+            return true;
         }
+        let change = TextChange::new(range.start, &self.text(range.clone()), text);
         let selection = self.selection();
         let composition = self.composition();
 
@@ -184,41 +202,52 @@ where
         driver.finish_compose();
         driver.select_byte_range(range.start, range.end);
         driver.insert_or_replace_selection(text);
-        driver.select_byte_range(
-            adjust_offset(selection.anchor, &range, text.len()),
-            adjust_offset(selection.focus, &range, text.len()),
-        );
         let composition = composition
             .map(|composition| adjust_range(&composition, &range, text.len()))
             .filter(|composition| !composition.is_empty());
         if let Some(composition) = composition {
             driver.set_compose_byte_range(composition.start, composition.end);
         }
-        self.updates.send(TextInputUpdate::TextChanged { range, new_len: text.len() });
+        let caret =
+            Caret::new(adjust_offset(selection.focus, &range, text.len()), selection.affinity);
+        let anchor = adjust_offset(selection.anchor, &range, text.len());
+        self.select(Selection::to_caret(anchor, caret));
+        self.updates.send(TextInputUpdate::TextChanged(change));
+        true
+    }
+
+    fn set_update_sink(&mut self, sink: UpdateSink) {
+        self.updates = sink;
     }
 
     fn rects_for_range(&mut self, range: Range<usize>, sink: &mut dyn FnMut(RangeRect)) {
         let editor = self.laid_out();
         let range = clamp_range(editor.raw_text(), range);
-        let (Some(layout), Some(start), Some(end)) =
-            (editor.try_layout(), cursor_at(editor, range.start), cursor_at(editor, range.end))
-        else {
+        let (Some(layout), Some(start), Some(end)) = (
+            editor.try_layout(),
+            to_cursor(editor, range.start.into()),
+            to_cursor(editor, range.end.into()),
+        ) else {
             return;
         };
         // Parley does not report the direction of each rectangle, only of the paragraph.
         let rtl = layout.is_rtl();
         if range.is_empty() {
-            sink(RangeRect { rect: to_rect(start.geometry(layout, 0.0)), range, rtl });
+            sink(RangeRect::new(to_rect(start.geometry(layout, 0.0)), range, rtl));
             return;
         }
         ParleySelection::new(start, end).geometry_with(layout, |bbox, line| {
             let line = layout.get(line).map_or(range.clone(), |l| l.text_range());
-            sink(RangeRect {
-                rect: to_rect(bbox),
-                range: range.start.max(line.start)..range.end.min(line.end),
-                rtl,
-            });
+            let range = range.start.max(line.start)..range.end.min(line.end);
+            sink(RangeRect::new(to_rect(bbox), range, rtl));
         });
+    }
+
+    fn caret_rect(&mut self, caret: Caret) -> Option<Rect> {
+        let editor = self.laid_out();
+        let offset = floor_char_boundary(editor.raw_text(), caret.offset);
+        let cursor = to_cursor(editor, Caret::new(offset, caret.affinity))?;
+        Some(to_rect(cursor.geometry(editor.try_layout()?, 0.0)))
     }
 
     fn bounds(&mut self) -> Option<Rect> {
@@ -226,17 +255,18 @@ where
         Some(Rect::new(0.0, 0.0, layout.full_width() as f64, layout.height() as f64))
     }
 
-    fn hit_test(&mut self, point: Point) -> Option<usize> {
-        let layout = self.laid_out().try_layout()?;
-        Some(Cursor::from_point(layout, point.x as f32, point.y as f32).index())
+    fn hit_test(&mut self, point: Point) -> Option<Caret> {
+        let editor = self.laid_out();
+        let cursor = Cursor::from_point(editor.try_layout()?, point.x as f32, point.y as f32);
+        Some(to_caret(editor, cursor))
     }
 
-    fn offset_for_movement(&mut self, from: usize, movement: Movement) -> Option<usize> {
+    fn offset_for_movement(&mut self, from: Caret, movement: Movement) -> Option<Caret> {
         let editor = self.laid_out();
         let len = editor.raw_text().len();
-        let from = floor_char_boundary(editor.raw_text(), from);
+        let offset = floor_char_boundary(editor.raw_text(), from.offset);
         let layout = editor.try_layout()?;
-        let cursor = cursor_at(editor, from)?;
+        let cursor = to_cursor(editor, Caret::new(offset, from.affinity))?;
         let selection = ParleySelection::from(cursor);
         // Parley moves by cluster visually; in a right-to-left paragraph "backward" is right.
         let rtl = layout.is_rtl();
@@ -251,42 +281,32 @@ where
             Movement::Down => selection.next_line(layout, false),
             Movement::WordLeft => selection.previous_visual_word(layout, false),
             Movement::WordRight => selection.next_visual_word(layout, false),
-            Movement::WordBackward => return Some(cursor.previous_logical_word(layout).index()),
-            Movement::WordForward => return Some(cursor.next_logical_word(layout).index()),
+            Movement::WordBackward => {
+                return Some(to_caret(editor, cursor.previous_logical_word(layout)));
+            },
+            Movement::WordForward => {
+                return Some(to_caret(editor, cursor.next_logical_word(layout)));
+            },
             Movement::LineStart => selection.line_start(layout, false),
             Movement::LineEnd => selection.line_end(layout, false),
             Movement::ParagraphStart => selection.hard_line_start(layout, false),
             Movement::ParagraphEnd => selection.hard_line_end(layout, false),
-            Movement::DocumentStart => return Some(0),
-            Movement::DocumentEnd => return Some(len),
+            Movement::DocumentStart => return Some(Caret::from(0)),
+            Movement::DocumentEnd => return Some(Caret::from(len)),
             _ => return None,
         };
-        Some(moved.focus().index())
+        Some(to_caret(editor, moved.focus()))
     }
 
     fn perform_action(&mut self, action: TextAction) -> bool {
-        let (old_len, old_selection) = (self.len(), self.selection());
+        let (old, old_selection) = (self.editor().raw_text().to_owned(), self.selection());
         let sink = std::mem::take(&mut self.updates);
         let handled = self.perform_unrecorded(action);
         // Describe what the action did as one change, whichever way it was carried out.
         self.updates = sink;
-        let (new_len, selection) = (self.len(), self.selection());
-        if new_len != old_len {
-            let selected = old_selection.range();
-            let update = match (new_len + selected.len()).checked_sub(old_len) {
-                // The selection was replaced by what was inserted.
-                Some(inserted) if !selected.is_empty() || new_len > old_len => {
-                    TextInputUpdate::TextChanged { range: selected, new_len: inserted }
-                },
-                // Text next to the caret was deleted, which left the caret where it started.
-                _ => {
-                    let start = selection.start().min(selected.start);
-                    let range = start..start + (old_len - new_len);
-                    TextInputUpdate::TextChanged { range, new_len: 0 }
-                },
-            };
-            self.updates.send(update);
-        } else if selection != old_selection {
+        if let Some(change) = difference(&old, self.editor().raw_text()) {
+            self.updates.send(TextInputUpdate::TextChanged(change));
+        } else if self.selection() != old_selection {
             self.updates.send(TextInputUpdate::SelectionChanged);
         }
         handled
@@ -304,6 +324,20 @@ where
     F: BorrowMut<FontContext>,
     L: BorrowMut<LayoutContext<T>>,
 {
+    /// Set the selection without reporting it.
+    fn select(&mut self, selection: Selection) {
+        let editor = self.laid_out();
+        let caret = |offset, affinity| {
+            to_cursor(editor, Caret::new(floor_char_boundary(editor.raw_text(), offset), affinity))
+        };
+        if let (Some(anchor), Some(focus)) = (
+            caret(selection.anchor, Affinity::Downstream),
+            caret(selection.focus, selection.affinity),
+        ) {
+            self.driver().set_selection(ParleySelection::new(anchor, focus));
+        }
+    }
+
     fn perform_unrecorded(&mut self, action: TextAction) -> bool {
         let rtl = self.laid_out().try_layout().is_some_and(|l| l.is_rtl());
         let read_only = self.traits.read_only;
@@ -366,10 +400,11 @@ where
                     let selection = self.selection();
                     let mut range = selection.range();
                     if range.is_empty() {
-                        let Some(to) = self.offset_for_movement(selection.focus, movement) else {
+                        let Some(to) = self.offset_for_movement(selection.focus_caret(), movement)
+                        else {
                             return false;
                         };
-                        range = range.start.min(to)..range.start.max(to);
+                        range = range.start.min(to.offset)..range.start.max(to.offset);
                     }
                     self.replace(range.clone(), "");
                     self.set_selection(Selection::caret(range.start));
@@ -384,4 +419,18 @@ where
         }
         true
     }
+}
+
+/// The one change that turns `old` into `new`.
+fn difference(old: &str, new: &str) -> Option<TextChange> {
+    if old == new {
+        return None;
+    }
+    let common = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| -> usize {
+        a.zip(b).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
+    };
+    let start = common(&mut old.chars(), &mut new.chars());
+    let (old, new) = (&old[start..], &new[start..]);
+    let end = common(&mut old.chars().rev(), &mut new.chars().rev());
+    Some(TextChange::new(start, &old[..old.len() - end], &new[..new.len() - end]))
 }

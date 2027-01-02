@@ -1,7 +1,10 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::{Movement, Point, RangeRect, Rect, Selection, TextAction, TextInputTraits};
+use crate::{
+    Caret, Edit, Movement, Point, RangeRect, Rect, Selection, TextAction, TextChange,
+    TextInputTraits, UpdateSink,
+};
 
 /// How many bytes the default UTF-16 conversions read per [`TextInputClient::text`] call.
 const SCAN_CHUNK: usize = 256;
@@ -29,10 +32,11 @@ const SCAN_CHUNK: usize = 256;
 ///
 /// # Geometry
 ///
-/// Geometry is in physical pixels relative to the top-left corner of the window's surface.
-/// Text libraries naturally implement this trait in their own layout space; a toolkit wraps
-/// that implementation in [`WindowSpace`](crate::WindowSpace) to apply its offset, scroll and
-/// scale. Geometry methods take `&mut self` because text libraries lay out lazily.
+/// Whoever consumes the client defines the space its geometry is in; a windowing library asks
+/// for positions in the window. Text libraries naturally implement this trait in their own layout
+/// space; a toolkit wraps that implementation in [`WindowSpace`](crate::WindowSpace) to apply its
+/// offset, scroll and scale. Geometry methods take `&mut self` because text libraries lay out
+/// lazily.
 ///
 /// # Notifications
 ///
@@ -40,7 +44,28 @@ const SCAN_CHUNK: usize = 256;
 /// exposes with a [`TextInputUpdate`](crate::TextInputUpdate), including changes made other than
 /// through the trait. An implementation typically reports them to an
 /// [`UpdateSink`](crate::UpdateSink) that the application connects to its window. Platform adapters
-/// drop the reports of the changes they made themselves.
+/// recognise the reports of the changes they made themselves, see
+/// [`PendingUpdates::acknowledge`](crate::PendingUpdates::acknowledge).
+///
+/// # Compound edits
+///
+/// Input methods edit with the primitives here: [`replace`](Self::replace),
+/// [`set_composition`](Self::set_composition) and [`set_selection`](Self::set_selection). What
+/// they combine them to is in [`TextInputClientExt`] and can't be overridden, because platforms
+/// differ in which combinations they use. To tell the edits of an input method apart, or to report
+/// them as composition events, compare [`composition`](Self::composition) at
+/// [`begin_batch`](Self::begin_batch) and [`end_batch`](Self::end_batch).
+///
+/// # Panics
+///
+/// Platform adapters call the client from functions that the system calls, which can't unwind. A
+/// panic in a client aborts the process.
+///
+/// # Wrappers
+///
+/// A client that wraps another has to forward every method, including the ones with a default:
+/// the default would silently replace what the wrapped client does. Put
+/// `#[deny(clippy::missing_trait_methods)]` on the implementation to have that checked.
 pub trait TextInputClient {
     // --- Document ---
 
@@ -68,6 +93,8 @@ pub trait TextInputClient {
     /// the text or the selection. An empty range is the same as `None`.
     ///
     /// Ending a composition keeps its text; to remove it, [`replace`](Self::replace) it first.
+    /// A change is reported as
+    /// [`CompositionChanged`](crate::TextInputUpdate::CompositionChanged).
     fn set_composition(&mut self, range: Option<Range<usize>>);
 
     /// Replace the text in `range` with `text`.
@@ -76,7 +103,10 @@ pub trait TextInputClient {
     /// [`adjust_offset`](crate::adjust_offset) so that they keep referring to the same text; a
     /// composition range that becomes empty ends the composition. Callers that want something
     /// else set them explicitly afterwards.
-    fn replace(&mut self, range: Range<usize>, text: &str);
+    ///
+    /// Returns whether the document did just that. One that refuses the edit, or inserts something
+    /// else, returns `false`.
+    fn replace(&mut self, range: Range<usize>, text: &str) -> bool;
 
     /// The system is about to make several changes that form one logical edit.
     ///
@@ -87,13 +117,19 @@ pub trait TextInputClient {
     /// The end of a group of changes started with [`begin_batch`](Self::begin_batch).
     fn end_batch(&mut self) {}
 
+    /// Report changes to `sink` from now on, instead of where they went before.
+    fn set_update_sink(&mut self, sink: UpdateSink) {
+        let _ = sink;
+    }
+
     // --- Geometry ---
 
     /// Report the rectangles covering `range`, one per visual line (and per directional run,
     /// if the implementation distinguishes them), in visual order from the top.
     ///
-    /// For an empty range this reports a single zero-width rectangle at the caret position. If
-    /// there is no layout, nothing is reported.
+    /// For an empty range this reports a single zero-width rectangle, where a caret that belongs
+    /// to the text after it is drawn; see [`caret_rect`](Self::caret_rect) for others. If there is
+    /// no layout, nothing is reported.
     fn rects_for_range(&mut self, range: Range<usize>, sink: &mut dyn FnMut(RangeRect));
 
     /// The bounding rectangle of `range`. For an empty range this is the caret rectangle.
@@ -105,6 +141,13 @@ pub trait TextInputClient {
         bounds
     }
 
+    /// The rectangle of a caret, which may have no width.
+    ///
+    /// The default ignores the [affinity](crate::Affinity).
+    fn caret_rect(&mut self, caret: Caret) -> Option<Rect> {
+        self.rect_for_range(caret.offset..caret.offset)
+    }
+
     /// The visible bounds of the text field.
     fn bounds(&mut self) -> Option<Rect> {
         None
@@ -114,13 +157,13 @@ pub trait TextInputClient {
     ///
     /// Points outside the text are clamped; a caller that needs to know whether the point is
     /// over the field checks [`bounds`](Self::bounds).
-    fn hit_test(&mut self, point: Point) -> Option<usize>;
+    fn hit_test(&mut self, point: Point) -> Option<Caret>;
 
     /// Where a caret at `from` would end up after `movement`, without moving anything.
     ///
     /// `None` means the implementation cannot answer for this movement; callers then fall back
     /// to platform string tokenizers and geometry.
-    fn offset_for_movement(&mut self, from: usize, movement: Movement) -> Option<usize> {
+    fn offset_for_movement(&mut self, from: Caret, movement: Movement) -> Option<Caret> {
         let _ = (from, movement);
         None
     }
@@ -136,102 +179,6 @@ pub trait TextInputClient {
         TextInputTraits::default()
     }
 
-    // --- Input method edits ---
-    //
-    // These are what push-model events translate to (Windo's `Ime::Preedit`, `Ime::Commit` and
-    // `Ime::DeleteSurrounding`; Wayland `text-input-v3`), and what the pull-model platforms'
-    // compound calls are (`setComposingText` / `commitText` / `deleteSurroundingText` on
-    // Android, `setMarkedText:` / `insertText:` on Apple platforms). The defaults are built on
-    // the methods above. Override them to tell these edits apart from other replacements, for
-    // example to report them as composition events.
-
-    /// Replace the composition (or, if there is none, the selection) with `text` and mark it as
-    /// being composed.
-    ///
-    /// `cursor` is the selection to show inside the new composition, in bytes relative to the
-    /// start of `text`; `None` puts the caret at its end. Empty `text` removes the composition.
-    fn set_composing_text(&mut self, text: &str, cursor: Option<Range<usize>>) {
-        self.begin_batch();
-        let target = self.replacement_range();
-        self.replace(target.clone(), text);
-        let start = target.start;
-        let end = start + text.len();
-        self.set_composition((!text.is_empty()).then_some(start..end));
-        let selection = match cursor {
-            Some(cursor) => Selection::new(
-                start + cursor.start.min(text.len()),
-                start + cursor.end.min(text.len()),
-            ),
-            None => Selection::caret(end),
-        };
-        self.set_selection(selection);
-        self.end_batch();
-    }
-
-    /// Replace the composition (or, if there is none, the selection) with `text`, end the
-    /// composition and put the caret after the inserted text.
-    fn commit_text(&mut self, text: &str) {
-        self.begin_batch();
-        let target = self.replacement_range();
-        self.replace(target.clone(), text);
-        self.set_composition(None);
-        self.set_selection(Selection::caret(target.start + text.len()));
-        self.end_batch();
-    }
-
-    /// End the composition, keeping its text.
-    fn finish_composition(&mut self) {
-        self.set_composition(None);
-    }
-
-    /// End the composition, removing its text.
-    fn cancel_composition(&mut self) {
-        if let Some(range) = self.composition() {
-            self.begin_batch();
-            self.replace(range.clone(), "");
-            self.set_composition(None);
-            self.set_selection(Selection::caret(range.start));
-            self.end_batch();
-        }
-    }
-
-    /// Delete `before` bytes before and `after` bytes after the selection.
-    ///
-    /// Neither the selected text nor the text being composed is deleted: the lengths are
-    /// measured from the ends of the range covering both. A length that would split a `char`
-    /// is rounded down so that the `char` is kept.
-    fn delete_surrounding(&mut self, before: usize, after: usize) {
-        let mut keep = self.selection().range();
-        if let Some(composition) = self.composition() {
-            keep = keep.start.min(composition.start)..keep.end.max(composition.end);
-        }
-
-        let after = self.text(keep.end..keep.end.saturating_add(after)).len();
-        let before = {
-            let start = keep.start.saturating_sub(before);
-            let text = self.text(start..keep.start);
-            if text.len() > keep.start - start {
-                // `start` was inside a `char`, which `text` rounded down to include.
-                text.len() - text.chars().next().map_or(0, char::len_utf8)
-            } else {
-                text.len()
-            }
-        };
-        if before == 0 && after == 0 {
-            return;
-        }
-
-        self.begin_batch();
-        // Delete the later range first so that the earlier one is not shifted.
-        if after > 0 {
-            self.replace(keep.end..keep.end + after, "");
-        }
-        if before > 0 {
-            self.replace(keep.start - before..keep.start, "");
-        }
-        self.end_batch();
-    }
-
     // --- UTF-16 conversion ---
 
     /// The number of UTF-16 code units in `range`.
@@ -239,7 +186,13 @@ pub trait TextInputClient {
     /// The default implementation scans the range. Override it if the document keeps an index.
     fn utf16_len(&self, range: Range<usize>) -> usize {
         let end = range.end.min(self.len());
-        let mut pos = range.start;
+        let start = range.start.min(end);
+        // `text` rounds down to a `char` boundary, so reading back from `start` gives nothing until
+        // it gets past the boundary that `start` rounds to.
+        let mut pos = (start.saturating_sub(4)..start)
+            .rev()
+            .find(|&before| !self.text(before..start).is_empty())
+            .map_or(0, |before| before + 1);
         let mut units = 0;
         while pos < end {
             let chunk = self.text(pos..(pos + SCAN_CHUNK).min(end));
@@ -314,8 +267,13 @@ pub trait TextInputClient {
     }
 }
 
-/// Helpers for platform adapters that only combine [`TextInputClient`] methods, so that an
-/// implementation has no reason to change them.
+/// Helpers for platform adapters that only combine [`TextInputClient`] methods: the edits that
+/// input methods make, and ways to read the text around the selection.
+///
+/// The edits are what push-model events translate to (Windo's `Ime` events, Wayland
+/// `text-input-v3`) and what the compound calls of pull-model platforms are (`setComposingText` and
+/// `commitText` on Android, `setMarkedText:` and `insertText:` on Apple platforms). Each returns
+/// the [`Edit`] it asked the document for.
 ///
 /// This trait is implemented for every [`TextInputClient`].
 pub trait TextInputClientExt: TextInputClient {
@@ -325,9 +283,144 @@ pub trait TextInputClientExt: TextInputClient {
         self.composition().unwrap_or_else(|| self.selection().range())
     }
 
-    /// [`delete_surrounding`](TextInputClient::delete_surrounding) with lengths in UTF-16 code
-    /// units, as Android's `deleteSurroundingText` counts them.
-    fn delete_surrounding_utf16(&mut self, before: usize, after: usize) {
+    /// Replace the composition (or, if there is none, the selection) with `text` and mark it as
+    /// being composed. See [`compose_in`](Self::compose_in).
+    fn set_composing_text(&mut self, text: &str, cursor: Option<Range<usize>>) -> Edit {
+        self.compose_in(self.replacement_range(), text, cursor)
+    }
+
+    /// Replace `target` with `text` and mark it as being composed.
+    ///
+    /// `cursor` is the selection to show inside the new composition, in bytes relative to the
+    /// start of `text`; `None` puts the caret at its end. Empty `text` ends the composition.
+    fn compose_in(
+        &mut self,
+        target: Range<usize>,
+        text: &str,
+        cursor: Option<Range<usize>>,
+    ) -> Edit {
+        let start = target.start.min(self.len());
+        let len = text.len();
+        let composition = (!text.is_empty()).then_some(start..start + len);
+        let selection = match cursor {
+            Some(cursor) => {
+                Selection::new(start + cursor.start.min(len), start + cursor.end.min(len))
+            },
+            None => Selection::caret(start + len),
+        };
+        self.edit(target, text, selection, composition)
+    }
+
+    /// Replace the composition (or, if there is none, the selection) with `text`, end the
+    /// composition and put the caret after the inserted text.
+    fn commit_text(&mut self, text: &str) -> Edit {
+        self.commit_in(self.replacement_range(), text)
+    }
+
+    /// Replace `target` with `text`, end the composition and put the caret after the inserted
+    /// text.
+    fn commit_in(&mut self, target: Range<usize>, text: &str) -> Edit {
+        let caret = target.start.min(self.len()) + text.len();
+        self.edit(target, text, Selection::caret(caret), None)
+    }
+
+    /// Replace `target` with `text`, then set the selection and the composition, in the document
+    /// as it is after that.
+    fn edit(
+        &mut self,
+        target: Range<usize>,
+        text: &str,
+        selection: Selection,
+        composition: Option<Range<usize>>,
+    ) -> Edit {
+        self.begin_batch();
+        let change = (!target.is_empty() || !text.is_empty()).then(|| {
+            TextChange::new(target.start.min(self.len()), &self.text(target.clone()), text)
+        });
+        if change.is_some() {
+            self.replace(target, text);
+        }
+        if self.composition() != composition {
+            self.set_composition(composition.clone());
+        }
+        self.set_selection(selection);
+        self.end_batch();
+        Edit { text: change, inserted: text.to_owned(), selection, composition }
+    }
+
+    /// End the composition, keeping its text.
+    fn finish_composition(&mut self) -> Edit {
+        if self.composition().is_some() {
+            self.set_composition(None);
+        }
+        unchanged(self)
+    }
+
+    /// End the composition, removing its text.
+    fn cancel_composition(&mut self) -> Edit {
+        match self.composition() {
+            Some(range) => self.commit_in(range, ""),
+            None => unchanged(self),
+        }
+    }
+
+    /// Delete `before` bytes before and `after` bytes after the selection.
+    ///
+    /// Neither the selected text nor the text being composed is deleted: the lengths are
+    /// measured from the ends of the range covering both. A length that would split a `char`
+    /// is rounded down so that the `char` is kept.
+    fn delete_surrounding(&mut self, before: usize, after: usize) -> Edit {
+        let mut keep = self.selection().range();
+        if let Some(composition) = self.composition() {
+            keep = keep.start.min(composition.start)..keep.end.max(composition.end);
+        }
+
+        let after = self.text(keep.end..keep.end.saturating_add(after)).len();
+        let before = {
+            let start = keep.start.saturating_sub(before);
+            let text = self.text(start..keep.start);
+            if text.len() > keep.start - start {
+                // `start` was inside a `char`, which `text` rounded down to include.
+                text.len() - text.chars().next().map_or(0, char::len_utf8)
+            } else {
+                text.len()
+            }
+        };
+        let (selection, composition) = (self.selection(), self.composition());
+        if before == 0 && after == 0 {
+            return unchanged(self);
+        }
+
+        // Deleting on both sides counts as one change that covers what is between.
+        let inserted = if before > 0 && after > 0 {
+            self.text(keep.clone()).into_owned()
+        } else {
+            String::new()
+        };
+        let mut change: Option<TextChange> = None;
+        self.begin_batch();
+        // Delete the later range first so that the earlier one is not shifted.
+        if after > 0 {
+            let range = keep.end..keep.end + after;
+            change = Some(TextChange::new(range.start, &self.text(range.clone()), ""));
+            self.replace(range, "");
+        }
+        if before > 0 {
+            let range = keep.start - before..keep.start;
+            let removed = TextChange::new(range.start, &self.text(range.clone()), "");
+            change = Some(change.map_or(removed.clone(), |change| change.then(&removed)));
+            self.replace(range, "");
+        }
+        self.end_batch();
+        let selection = Selection::new(selection.anchor - before, selection.focus - before)
+            .with_affinity(selection.affinity);
+        let composition = composition.map(|range| range.start - before..range.end - before);
+        Edit { text: change, inserted, selection, composition }
+    }
+
+    /// [`delete_surrounding`](Self::delete_surrounding) with lengths in UTF-16 code units, as
+    /// Android's `deleteSurroundingText` counts them.
+    fn delete_surrounding_utf16(&mut self, before: usize, after: usize) -> Edit {
         let mut keep = self.selection().range();
         if let Some(composition) = self.composition() {
             keep = keep.start.min(composition.start)..keep.end.max(composition.end);
@@ -335,7 +428,7 @@ pub trait TextInputClientExt: TextInputClient {
         let to_delta = |n: usize| n.min(isize::MAX as usize) as isize;
         let start = self.offset_by_utf16(keep.start, -to_delta(before));
         let end = self.offset_by_utf16(keep.end, to_delta(after));
-        self.delete_surrounding(keep.start - start, end - keep.end);
+        self.delete_surrounding(keep.start - start, end - keep.end)
     }
 
     /// The text before the selection, up to `max_utf16` UTF-16 code units of it.
@@ -354,6 +447,16 @@ pub trait TextInputClientExt: TextInputClient {
 }
 
 impl<C: TextInputClient + ?Sized> TextInputClientExt for C {}
+
+/// An edit that leaves the document as it is.
+fn unchanged<C: TextInputClient + ?Sized>(client: &C) -> Edit {
+    Edit {
+        text: None,
+        inserted: String::new(),
+        selection: client.selection(),
+        composition: client.composition(),
+    }
+}
 
 /// Forward every [`TextInputClient`] method that is not geometry to `$inner`.
 macro_rules! forward_document_methods {
@@ -379,7 +482,7 @@ macro_rules! forward_document_methods {
         fn set_composition(&mut $self, range: Option<Range<usize>>) {
             $inner.set_composition(range)
         }
-        fn replace(&mut $self, range: Range<usize>, text: &str) {
+        fn replace(&mut $self, range: Range<usize>, text: &str) -> bool {
             $inner.replace(range, text)
         }
         fn begin_batch(&mut $self) {
@@ -388,7 +491,7 @@ macro_rules! forward_document_methods {
         fn end_batch(&mut $self) {
             $inner.end_batch()
         }
-        fn offset_for_movement(&mut $self, from: usize, movement: Movement) -> Option<usize> {
+        fn offset_for_movement(&mut $self, from: Caret, movement: Movement) -> Option<Caret> {
             $inner.offset_for_movement(from, movement)
         }
         fn perform_action(&mut $self, action: TextAction) -> bool {
@@ -396,21 +499,6 @@ macro_rules! forward_document_methods {
         }
         fn traits(&$self) -> TextInputTraits {
             $inner.traits()
-        }
-        fn set_composing_text(&mut $self, text: &str, cursor: Option<Range<usize>>) {
-            $inner.set_composing_text(text, cursor)
-        }
-        fn commit_text(&mut $self, text: &str) {
-            $inner.commit_text(text)
-        }
-        fn finish_composition(&mut $self) {
-            $inner.finish_composition()
-        }
-        fn cancel_composition(&mut $self) {
-            $inner.cancel_composition()
-        }
-        fn delete_surrounding(&mut $self, before: usize, after: usize) {
-            $inner.delete_surrounding(before, after)
         }
         fn utf16_len(&$self, range: Range<usize>) -> usize {
             $inner.utf16_len(range)
@@ -430,6 +518,7 @@ pub(crate) use forward_document_methods;
 
 macro_rules! forward_all {
     ($ty:ty) => {
+        #[deny(clippy::missing_trait_methods)]
         impl<C: TextInputClient + ?Sized> TextInputClient for $ty {
             forward_document_methods!(self => (**self));
 
@@ -439,10 +528,16 @@ macro_rules! forward_all {
             fn rect_for_range(&mut self, range: Range<usize>) -> Option<Rect> {
                 (**self).rect_for_range(range)
             }
+            fn caret_rect(&mut self, caret: Caret) -> Option<Rect> {
+                (**self).caret_rect(caret)
+            }
+            fn set_update_sink(&mut self, sink: UpdateSink) {
+                (**self).set_update_sink(sink)
+            }
             fn bounds(&mut self) -> Option<Rect> {
                 (**self).bounds()
             }
-            fn hit_test(&mut self, point: Point) -> Option<usize> {
+            fn hit_test(&mut self, point: Point) -> Option<Caret> {
                 (**self).hit_test(point)
             }
         }

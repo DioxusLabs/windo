@@ -1,7 +1,7 @@
 use dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use text_input_client::{
     Movement, Point, Purpose, Selection, SimpleDocument, TextAction, TextInputClient,
-    TextInputTraits, TextInputUpdate, WindowSpace,
+    TextInputTraits, WindowSpace,
 };
 
 use super::*;
@@ -23,30 +23,39 @@ fn commit(text: &str) -> Ime {
     Ime::Commit(text.to_owned())
 }
 
-fn changed(range: std::ops::Range<usize>, new_len: usize) -> Option<TextInputUpdate> {
-    Some(TextInputUpdate::TextChanged { range, new_len })
+/// The range and the length that `event` replaced.
+fn apply(d: &mut dyn TextInputClient, event: &Ime) -> Option<(std::ops::Range<usize>, usize)> {
+    let change = apply_ime_event(d, event)?.text?;
+    Some((change.range, change.new_len))
+}
+
+fn changed(
+    range: std::ops::Range<usize>,
+    new_len: usize,
+) -> Option<(std::ops::Range<usize>, usize)> {
+    Some((range, new_len))
 }
 
 #[test]
 fn preedit_then_commit_multi_byte() {
     let mut d = doc("ab", Selection::caret(1));
     // What the X11 backend sends for typing "nihon" and accepting "日本".
-    assert_eq!(apply_ime_event(&mut d, &Ime::Enabled), None);
-    assert_eq!(apply_ime_event(&mut d, &preedit("", None)), None);
-    assert_eq!(apply_ime_event(&mut d, &preedit("に", Some((3, 3)))), changed(1..1, 3));
+    assert_eq!(apply(&mut d, &Ime::Enabled), None);
+    assert_eq!(apply(&mut d, &preedit("", None)), None);
+    assert_eq!(apply(&mut d, &preedit("に", Some((3, 3)))), changed(1..1, 3));
     assert_eq!(d.as_str(), "aにb");
     assert_eq!(d.composition(), Some(1..4));
     assert_eq!(d.selection(), Selection::caret(4));
 
-    assert_eq!(apply_ime_event(&mut d, &preedit("にほん", Some((3, 6)))), changed(1..4, 9));
+    assert_eq!(apply(&mut d, &preedit("にほん", Some((3, 6)))), changed(1..4, 9));
     assert_eq!(d.as_str(), "aにほんb");
     assert_eq!(d.composition(), Some(1..10));
     assert_eq!(d.selection(), Selection::new(4, 7));
 
-    assert_eq!(apply_ime_event(&mut d, &preedit("", None)), changed(1..10, 0));
+    assert_eq!(apply(&mut d, &preedit("", None)), changed(1..10, 0));
     assert_eq!(d.as_str(), "ab");
     assert_eq!(d.composition(), None);
-    assert_eq!(apply_ime_event(&mut d, &commit("日本")), changed(1..1, 6));
+    assert_eq!(apply(&mut d, &commit("日本")), changed(1..1, 6));
     assert_eq!(d.as_str(), "a日本b");
     assert_eq!(d.composition(), None);
     assert_eq!(d.selection(), Selection::caret(7));
@@ -56,9 +65,9 @@ fn preedit_then_commit_multi_byte() {
 fn commit_replaces_the_composition_directly() {
     // Wayland commits without clearing the preedit first.
     let mut d = doc("", Selection::caret(0));
-    apply_ime_event(&mut d, &preedit("han'yu", None));
+    apply(&mut d, &preedit("han'yu", None));
     assert_eq!(d.selection(), Selection::caret(6));
-    assert_eq!(apply_ime_event(&mut d, &commit("汉语")), changed(0..6, 6));
+    assert_eq!(apply(&mut d, &commit("汉语")), changed(0..6, 6));
     assert_eq!(d.as_str(), "汉语");
     assert_eq!(d.composition(), None);
     assert_eq!(d.selection(), Selection::caret(6));
@@ -67,17 +76,17 @@ fn commit_replaces_the_composition_directly() {
 #[test]
 fn composition_is_cancelled() {
     let mut d = doc("né", Selection::caret(3));
-    apply_ime_event(&mut d, &preedit("한", None));
+    apply(&mut d, &preedit("한", None));
     assert_eq!(d.as_str(), "né한");
     // By the input method going away.
-    assert_eq!(apply_ime_event(&mut d, &Ime::Disabled), changed(3..6, 0));
+    assert_eq!(apply(&mut d, &Ime::Disabled), changed(3..6, 0));
     assert_eq!(d.as_str(), "né");
     assert_eq!(d.composition(), None);
     assert_eq!(d.selection(), Selection::caret(3));
-    assert_eq!(apply_ime_event(&mut d, &Ime::Disabled), None);
+    assert_eq!(apply(&mut d, &Ime::Disabled), None);
     // By an empty preedit.
-    apply_ime_event(&mut d, &preedit("한", None));
-    apply_ime_event(&mut d, &preedit("", None));
+    apply(&mut d, &preedit("한", None));
+    apply(&mut d, &preedit("", None));
     assert_eq!(d.as_str(), "né");
     assert_eq!(d.composition(), None);
 }
@@ -85,12 +94,12 @@ fn composition_is_cancelled() {
 #[test]
 fn selection_is_replaced_by_commit_and_by_preedit() {
     let mut d = doc("héllo wörld", Selection::new(13, 7));
-    assert_eq!(apply_ime_event(&mut d, &commit("世界")), changed(7..13, 6));
+    assert_eq!(apply(&mut d, &commit("世界")), changed(7..13, 6));
     assert_eq!(d.as_str(), "héllo 世界");
     assert_eq!(d.selection(), Selection::caret(13));
 
     d.set_selection(Selection::new(0, 6));
-    assert_eq!(apply_ime_event(&mut d, &preedit("こ", None)), changed(0..6, 3));
+    assert_eq!(apply(&mut d, &preedit("こ", None)), changed(0..6, 3));
     assert_eq!(d.as_str(), "こ 世界");
     assert_eq!(d.composition(), Some(0..3));
 }
@@ -99,19 +108,19 @@ fn selection_is_replaced_by_commit_and_by_preedit() {
 fn delete_surrounding_across_non_ascii() {
     let delete = |before_bytes, after_bytes| Ime::DeleteSurrounding { before_bytes, after_bytes };
     let mut d = doc("aé日😀b", Selection::caret(6));
-    assert_eq!(apply_ime_event(&mut d, &delete(3, 4)), changed(3..10, 0));
+    assert_eq!(apply(&mut d, &delete(3, 4)), changed(3..10, 0));
     assert_eq!(d.as_str(), "aéb");
     assert_eq!(d.selection(), Selection::caret(3));
-    assert_eq!(apply_ime_event(&mut d, &delete(0, 0)), None);
+    assert_eq!(apply(&mut d, &delete(0, 0)), None);
 
     // Around a composition, which is kept (as is the selection inside it).
     let mut d = doc("日本テキスト", Selection::caret(6));
-    apply_ime_event(&mut d, &preedit("ご", None));
-    assert_eq!(apply_ime_event(&mut d, &delete(3, 6)), changed(3..15, 3));
+    apply(&mut d, &preedit("ご", None));
+    assert_eq!(apply(&mut d, &delete(3, 6)), changed(3..15, 3));
     assert_eq!(d.as_str(), "日ごスト");
     assert_eq!(d.composition(), Some(3..6));
     assert_eq!(d.selection(), Selection::caret(6));
-    assert_eq!(apply_ime_event(&mut d, &commit("語")), changed(3..6, 3));
+    assert_eq!(apply(&mut d, &commit("語")), changed(3..6, 3));
     assert_eq!(d.as_str(), "日語スト");
 }
 
@@ -121,7 +130,7 @@ fn surrounding_text_excludes_the_preedit() {
     let s = surrounding_text(&d);
     assert_eq!((s.text(), s.cursor(), s.anchor()), ("foobar", 3, 3));
 
-    apply_ime_event(&mut d, &preedit("baz", None));
+    apply(&mut d, &preedit("baz", None));
     assert_eq!(d.as_str(), "foobazbar");
     let s = surrounding_text(&d);
     assert_eq!((s.text(), s.cursor(), s.anchor()), ("foobar", 3, 3));
@@ -177,7 +186,7 @@ fn cursor_area_follows_caret_and_composition() {
     assert_eq!(cursor_area(&mut w), area(120.0, 90.0, 0.0, 40.0));
 
     // The composition's line, not just the caret.
-    apply_ime_event(&mut w, &preedit("xyz", Some((1, 1))));
+    apply(&mut w, &preedit("xyz", Some((1, 1))));
     assert_eq!(w.inner().as_str(), "ab\ncxyzd");
     assert_eq!(cursor_area(&mut w), area(120.0, 90.0, 60.0, 40.0));
 
@@ -244,4 +253,46 @@ fn keys_map_to_actions() {
         action_for_key(&Key::Character("z".into()), command | shift),
         Some(TextAction::Redo)
     );
+}
+
+#[test]
+fn key_events_type() {
+    use crate::event::{ElementState, KeyEvent};
+    use crate::keyboard::{KeyCode, KeyLocation, PhysicalKey};
+
+    let mut d = SimpleDocument::new("a");
+    let mut press = |text: &str, modifiers| {
+        let key = Key::Character(text.into());
+        let event = KeyEvent {
+            physical_key: PhysicalKey::Code(KeyCode::KeyA),
+            logical_key: key.clone(),
+            text: Some(text.into()),
+            location: KeyLocation::Standard,
+            state: ElementState::Pressed,
+            repeat: false,
+            text_with_all_modifiers: Some(text.into()),
+            key_without_modifiers: key,
+        };
+        apply_key_event(&mut d, &event, modifiers)
+    };
+    let control = ModifiersState::CONTROL;
+    assert!(press("b", ModifiersState::empty()));
+    assert!(!press("b", control));
+    // AltGr can be reported as Control and Alt.
+    let alt_gr = control | ModifiersState::ALT;
+    assert_eq!(press("a", alt_gr), !cfg!(target_vendor = "apple"));
+    let expected = if cfg!(target_vendor = "apple") { "ab" } else { "aba" };
+    assert_eq!(d.as_str(), expected);
+}
+
+#[test]
+fn enter_submits_a_single_line_field() {
+    use text_input_client::EnterKeyType;
+
+    let mut traits = TextInputTraits::default();
+    traits.enter_key = EnterKeyType::Search;
+    let enter = action_for_key(&Key::Named(NamedKey::Enter), ModifiersState::empty()).unwrap();
+    assert_eq!(key::action_in_field(enter, &traits), TextAction::Submit(EnterKeyType::Search));
+    traits.multiline = true;
+    assert_eq!(key::action_in_field(enter, &traits), TextAction::InsertLineBreak);
 }

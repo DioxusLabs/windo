@@ -2,7 +2,7 @@
 
 use crate::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use crate::event_loop::ActiveEventLoop;
-use crate::text_input::{KeyboardState, TextInputClient};
+use crate::text_input::TextInputClient;
 use crate::window::WindowId;
 
 pub mod macos;
@@ -349,54 +349,67 @@ pub trait ApplicationHandler {
         let _ = event_loop;
     }
 
-    /// The document that has keyboard focus in the window, if any.
+    /// Call `f` with the document that has keyboard focus in the window and return `true`, or
+    /// return `false` if no text field has focus.
     ///
-    /// Text input is on for as long as this returns a document: the input method is enabled
-    /// and, where there is one, the on-screen keyboard is shown. Return `None` when no text
-    /// field has focus.
+    /// `f` is to be called at most once. The document only has to exist for that long, so it can
+    /// be put together here from the parts it needs.
     ///
-    /// The system reads and edits it between handler callbacks, always on the event loop's
-    /// thread. It is told of changes to the document through [`Window::send_ime_update`]. When
-    /// focus moves to another text field, so that this returns a different document, report
-    /// [`TextInputUpdate::Reset`].
+    /// Text input is on for as long as there is a document: the input method is enabled and, where
+    /// there is one, the on-screen keyboard is shown.
     ///
-    /// While this returns a document, [`WindowEvent::Ime`] is not sent for the window. See
+    /// The system reads and edits the document on the event loop's thread. It learns of changes
+    /// through [`Window::text_input_changed`], and does not otherwise look. In particular, report
+    /// [`TextInputUpdate::Reset`] whenever this starts to answer with a different document,
+    /// including when focus moves to the first text field and when it leaves the last one. A new
+    /// window counts as having reported one.
+    ///
+    /// While there is a document, [`WindowEvent::Ime`] is not sent for the window. See
     /// [`text_input`](crate::text_input) for an overview and for what each platform supports.
     ///
-    /// Geometry it reports must be in the window's surface coordinates, in physical pixels.
+    /// Geometry the document reports must be in the window's surface coordinates, in physical
+    /// pixels.
+    ///
+    /// ```
+    /// # use windo_core::application::ApplicationHandler;
+    /// # use windo_core::event::WindowEvent;
+    /// # use windo_core::event_loop::ActiveEventLoop;
+    /// # use windo_core::text_input::TextInputClient;
+    /// # use windo_core::text_input::text_input_client::SimpleDocument;
+    /// # use windo_core::window::WindowId;
+    /// struct App {
+    ///     focused: Option<SimpleDocument>,
+    /// }
+    ///
+    /// impl ApplicationHandler for App {
+    /// #   fn can_create_surfaces(&mut self, _: &dyn ActiveEventLoop) {}
+    /// #   fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    ///     fn text_input(
+    ///         &mut self,
+    ///         _window_id: WindowId,
+    ///         f: &mut dyn FnMut(&mut dyn TextInputClient),
+    ///     ) -> bool {
+    ///         self.focused.as_mut().map(|document| f(document)).is_some()
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// ## Calls from inside a callback
+    ///
+    /// The system can call into the document while the application is in one of its other
+    /// callbacks, for instance when that runs a modal dialog or a drag. The document is out of
+    /// reach then. Backends apply such edits once the callback has returned; to questions they
+    /// answer as if there were no document.
     ///
     /// [`TextInputUpdate::Reset`]: crate::text_input::TextInputUpdate::Reset
-    /// [`Window::send_ime_update`]: crate::window::Window::send_ime_update
-    fn text_input(&mut self, window_id: WindowId) -> Option<&mut dyn TextInputClient> {
-        let _ = window_id;
-        None
-    }
-
-    /// The on-screen keyboard of the window appeared or went away, whether the application or
-    /// the user caused it.
-    ///
-    /// This is also called while the keyboard stays visible, when its size and with it
-    /// [`KeyboardState::occluded`] changes: on rotation, or when the keyboard grows a
-    /// suggestion bar or is undocked.
-    ///
-    /// A keyboard that is visible with no [`KeyboardState::occluded`] is shown without
-    /// covering the window in a way the application should scroll or pad for. That is how a
-    /// floating (undocked) keyboard is reported, whose position the platform does not give.
-    ///
-    /// [`KeyboardState::occluded`] is in the window's surface coordinates, in physical pixels.
-    /// An application that scrolls its document out from under the keyboard reports that as
-    /// [`TextInputUpdate::LayoutChanged`], as for any other scroll.
-    ///
-    /// Only backends that know about the keyboard call this.
-    ///
-    /// [`TextInputUpdate::LayoutChanged`]: crate::text_input::TextInputUpdate::LayoutChanged
-    fn keyboard_visibility_changed(
+    /// [`Window::text_input_changed`]: crate::window::Window::text_input_changed
+    fn text_input(
         &mut self,
-        event_loop: &dyn ActiveEventLoop,
         window_id: WindowId,
-        keyboard: KeyboardState,
-    ) {
-        let _ = (event_loop, window_id, keyboard);
+        f: &mut dyn FnMut(&mut dyn TextInputClient),
+    ) -> bool {
+        let _ = (window_id, f);
+        false
     }
 
     /// The macOS-specific handler.
@@ -471,18 +484,12 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for &mut A {
     }
 
     #[inline]
-    fn text_input(&mut self, window_id: WindowId) -> Option<&mut dyn TextInputClient> {
-        (**self).text_input(window_id)
-    }
-
-    #[inline]
-    fn keyboard_visibility_changed(
+    fn text_input(
         &mut self,
-        event_loop: &dyn ActiveEventLoop,
         window_id: WindowId,
-        keyboard: KeyboardState,
-    ) {
-        (**self).keyboard_visibility_changed(event_loop, window_id, keyboard);
+        f: &mut dyn FnMut(&mut dyn TextInputClient),
+    ) -> bool {
+        (**self).text_input(window_id, f)
     }
 
     #[inline]
@@ -554,18 +561,12 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for Box<A> {
     }
 
     #[inline]
-    fn text_input(&mut self, window_id: WindowId) -> Option<&mut dyn TextInputClient> {
-        (**self).text_input(window_id)
-    }
-
-    #[inline]
-    fn keyboard_visibility_changed(
+    fn text_input(
         &mut self,
-        event_loop: &dyn ActiveEventLoop,
         window_id: WindowId,
-        keyboard: KeyboardState,
-    ) {
-        (**self).keyboard_visibility_changed(event_loop, window_id, keyboard);
+        f: &mut dyn FnMut(&mut dyn TextInputClient),
+    ) -> bool {
+        (**self).text_input(window_id, f)
     }
 
     #[inline]

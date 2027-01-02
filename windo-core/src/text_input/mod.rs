@@ -2,17 +2,17 @@
 //!
 //! The [`Ime`](crate::event::Ime) interface is push-model: the system sends
 //! [`Ime`](crate::event::Ime) events and the application tells it about the caret through
-//! [`Window::request_ime_update`]. Here the application instead returns a [`TextInputClient`] from
-//! [`ApplicationHandler::text_input`], which the system reads and edits. Text input is on for as
-//! long as `text_input` returns a document. The application tells the system when the document
-//! changes with [`Window::send_ime_update`], usually by giving the document an [`UpdateSink`] that
-//! calls it, and does not call `request_ime_update`.
+//! [`Window::request_ime_update`]. Here the application instead lends the system a
+//! [`TextInputClient`] in [`ApplicationHandler::text_input`], which the system reads and edits.
+//! Text input is on for as long as there is such a document. The application tells the system when
+//! the document changes, or is a different one, with [`Window::text_input_changed`], usually by
+//! giving the document an [`UpdateSink`] that calls it, and does not call `request_ime_update`.
 //!
-//! An application that returns no document gets `Ime` events as before.
+//! An application that has no document gets `Ime` events as before.
 //!
 //! The on-screen keyboard follows the document. An application can dismiss and show it while the
 //! document keeps focus with [`Window::hide_keyboard`] and [`Window::show_keyboard`], and is told
-//! where it is by [`ApplicationHandler::keyboard_visibility_changed`].
+//! of it with [`WindowEvent::KeyboardVisibilityChanged`].
 //!
 //! Every backend with an input method interface of its own, which for now is the push-model one
 //! everywhere, translates between the two. The translation is also available as plain functions
@@ -25,23 +25,43 @@
 //!   send typed text as `KeyboardInput` events and no `Ime` events, so the application has to apply
 //!   it itself, for example with [`apply_key_event`].
 //! - **Web / Orbital:** Unsupported.
-//! - `keyboard_visibility_changed` is not called by any backend yet.
 //!
 //! [`ApplicationHandler::text_input`]: crate::application::ApplicationHandler::text_input
-//! [`ApplicationHandler::keyboard_visibility_changed`]: crate::application::ApplicationHandler::keyboard_visibility_changed
 //! [`Window::hide_keyboard`]: crate::window::Window::hide_keyboard
 //! [`Window::request_ime_update`]: crate::window::Window::request_ime_update
-//! [`Window::send_ime_update`]: crate::window::Window::send_ime_update
+//! [`Window::text_input_changed`]: crate::window::Window::text_input_changed
 //! [`Window::show_keyboard`]: crate::window::Window::show_keyboard
+//! [`WindowEvent::KeyboardVisibilityChanged`]: crate::event::WindowEvent::KeyboardVisibilityChanged
+
+use crate::application::ApplicationHandler;
+use crate::window::WindowId;
 
 mod key;
 mod translate;
 
 pub use key::{action_for_key, apply_key_event};
-pub use text_input_client::{self, KeyboardState, TextInputClient, TextInputUpdate, UpdateSink};
+pub use text_input_client::{self, TextInputClient, TextInputUpdate, UpdateSink};
 pub use translate::{
     apply_ime_event, cursor_area, hint_and_purpose, ime_request_data, surrounding_text,
 };
+
+/// Call `f` with the document that has focus in the window, if there is one, and return its result.
+///
+/// This is [`ApplicationHandler::text_input`] for a closure that returns something.
+pub fn with_text_input<R>(
+    app: &mut dyn ApplicationHandler,
+    window_id: WindowId,
+    f: impl FnOnce(&mut dyn TextInputClient) -> R,
+) -> Option<R> {
+    let mut f = Some(f);
+    let mut result = None;
+    app.text_input(window_id, &mut |client| {
+        if let Some(f) = f.take() {
+            result = Some(f(client));
+        }
+    });
+    result
+}
 
 #[cfg(test)]
 mod tests;

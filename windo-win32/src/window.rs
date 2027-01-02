@@ -1230,8 +1230,8 @@ impl CoreWindow for Window {
         self.text_input.hide_keyboard();
     }
 
-    fn send_ime_update(&self, update: TextInputUpdate) {
-        self.text_input.send_ime_update(update);
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.text_input.text_input_changed(update);
     }
 
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {

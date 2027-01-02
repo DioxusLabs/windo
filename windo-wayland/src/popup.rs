@@ -482,8 +482,8 @@ impl CoreWindow for Popup {
         self.common.text_input.hide_keyboard();
     }
 
-    fn send_ime_update(&self, update: TextInputUpdate) {
-        self.common.text_input.send_ime_update(update);
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.common.text_input.text_input_changed(update);
     }
 
     fn focus_window(&self) {
