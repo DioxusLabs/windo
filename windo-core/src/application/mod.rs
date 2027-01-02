@@ -349,8 +349,8 @@ pub trait ApplicationHandler {
         let _ = event_loop;
     }
 
-    /// Call `f` with the document that has keyboard focus in the window and return `true`, or
-    /// return `false` if no text field has focus.
+    /// Call `f` with the document that has keyboard focus in the window. If no text field has
+    /// focus, don't call it.
     ///
     /// `f` is to be called at most once. The document only has to exist for that long, so it can
     /// be put together here from the parts it needs.
@@ -361,8 +361,9 @@ pub trait ApplicationHandler {
     /// The system reads and edits the document on the event loop's thread. It learns of changes
     /// through [`Window::text_input_changed`], and does not otherwise look. In particular, report
     /// [`TextInputUpdate::Reset`] whenever this starts to answer with a different document,
-    /// including when focus moves to the first text field and when it leaves the last one. A new
-    /// window counts as having reported one.
+    /// including when focus moves to the first text field and when it leaves the last one. Until
+    /// then text input does not turn on or off. There is no need to report it for a new window or
+    /// from [`WindowEvent::Focused`]: the system looks again after those by itself.
     ///
     /// While there is a document, [`WindowEvent::Ime`] is not sent for the window. See
     /// [`text_input`](crate::text_input) for an overview and for what each platform supports.
@@ -388,8 +389,10 @@ pub trait ApplicationHandler {
     ///         &mut self,
     ///         _window_id: WindowId,
     ///         f: &mut dyn FnMut(&mut dyn TextInputClient),
-    ///     ) -> bool {
-    ///         self.focused.as_mut().map(|document| f(document)).is_some()
+    ///     ) {
+    ///         if let Some(document) = &mut self.focused {
+    ///             f(document);
+    ///         }
     ///     }
     /// }
     /// ```
@@ -403,13 +406,8 @@ pub trait ApplicationHandler {
     ///
     /// [`TextInputUpdate::Reset`]: crate::text_input::TextInputUpdate::Reset
     /// [`Window::text_input_changed`]: crate::window::Window::text_input_changed
-    fn text_input(
-        &mut self,
-        window_id: WindowId,
-        f: &mut dyn FnMut(&mut dyn TextInputClient),
-    ) -> bool {
+    fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
         let _ = (window_id, f);
-        false
     }
 
     /// The macOS-specific handler.
@@ -484,11 +482,7 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for &mut A {
     }
 
     #[inline]
-    fn text_input(
-        &mut self,
-        window_id: WindowId,
-        f: &mut dyn FnMut(&mut dyn TextInputClient),
-    ) -> bool {
+    fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
         (**self).text_input(window_id, f)
     }
 
@@ -561,11 +555,7 @@ impl<A: ?Sized + ApplicationHandler> ApplicationHandler for Box<A> {
     }
 
     #[inline]
-    fn text_input(
-        &mut self,
-        window_id: WindowId,
-        f: &mut dyn FnMut(&mut dyn TextInputClient),
-    ) -> bool {
+    fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
         (**self).text_input(window_id, f)
     }
 

@@ -327,6 +327,9 @@ fn carets_at_a_soft_wrap() {
     c.set_selection(Selection::from(end));
     assert_eq!(c.selection(), Selection::from(end));
     assert_eq!(updates(&record), [TextInputUpdate::SelectionChanged]);
+    // An input method that sets the same offsets does not move the caret to the other line.
+    c.set_selection_offsets(5, 5);
+    assert_eq!(c.selection(), Selection::from(end));
     c.perform_action(TextAction::Move(Movement::LineStart));
     assert_eq!(c.selection(), Selection::caret(0));
     c.perform_action(TextAction::Extend(Movement::LineEnd));
@@ -335,4 +338,15 @@ fn carets_at_a_soft_wrap() {
     // Where it makes no difference it is left out.
     c.set_selection(Selection::from(Caret::new(2, Affinity::Upstream)));
     assert_eq!(c.selection(), Selection::caret(2));
+}
+
+#[test]
+fn a_read_only_field_refuses_edits() {
+    let mut c = client("ab");
+    c.traits_mut().read_only = true;
+    let before = c.selection();
+    assert!(!c.set_composing_text("ni", None).accepted);
+    assert!(!c.delete_surrounding(1, 0).accepted);
+    assert_eq!(c.text(0..c.len()), "ab");
+    assert_eq!((c.selection(), c.composition()), (before, None));
 }

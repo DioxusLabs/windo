@@ -83,7 +83,11 @@ pub trait TextInputClient {
     /// The current selection.
     fn selection(&self) -> Selection;
 
-    /// Set the selection. This does not change the composition.
+    /// Set the selection, including the [affinity](crate::Affinity) of its caret. This does not
+    /// change the composition.
+    ///
+    /// Input methods know only offsets. For a selection that comes from one, use
+    /// [`TextInputClientExt::set_selection_offsets`].
     fn set_selection(&mut self, selection: Selection);
 
     /// The range of text currently being composed (the "marked" or "preedit" text), if any.
@@ -101,11 +105,17 @@ pub trait TextInputClient {
     ///
     /// The selection and the composition range are adjusted with
     /// [`adjust_offset`](crate::adjust_offset) so that they keep referring to the same text; a
-    /// composition range that becomes empty ends the composition. Callers that want something
-    /// else set them explicitly afterwards.
+    /// composition range that becomes empty ends the composition. The caret keeps its affinity.
+    /// Callers that want something else set them explicitly afterwards.
     ///
-    /// Returns whether the document did just that. One that refuses the edit, or inserts something
-    /// else, returns `false`.
+    /// Returns whether the document did just that. One that refuses the edit, for example because
+    /// it is [read-only](TextInputTraits::read_only), or that inserts something else, returns
+    /// `false`. It then has the selection where it wants it, and the caller does not move it.
+    ///
+    /// The change is reported as [`TextChange::new`] with the clamped start of `range` and the
+    /// replaced and the inserted text, or with only the part of these that differs; if there is no
+    /// difference, the report can be left out. Anything else is taken for a different edit than the
+    /// one that was asked for, which costs the input method its state.
     fn replace(&mut self, range: Range<usize>, text: &str) -> bool;
 
     /// The system is about to make several changes that form one logical edit.
@@ -187,12 +197,7 @@ pub trait TextInputClient {
     fn utf16_len(&self, range: Range<usize>) -> usize {
         let end = range.end.min(self.len());
         let start = range.start.min(end);
-        // `text` rounds down to a `char` boundary, so reading back from `start` gives nothing until
-        // it gets past the boundary that `start` rounds to.
-        let mut pos = (start.saturating_sub(4)..start)
-            .rev()
-            .find(|&before| !self.text(before..start).is_empty())
-            .map_or(0, |before| before + 1);
+        let mut pos = floor_offset(self, start);
         let mut units = 0;
         while pos < end {
             let chunk = self.text(pos..(pos + SCAN_CHUNK).min(end));
@@ -215,7 +220,7 @@ pub trait TextInputClient {
     /// "n units before/after the caret" queries cheap however long the document is.
     fn offset_by_utf16(&self, from: usize, delta: isize) -> usize {
         let len = self.len();
-        let mut pos = from.min(len);
+        let mut pos = floor_offset(self, from);
         let mut remaining = delta.unsigned_abs();
         if delta >= 0 {
             while remaining > 0 && pos < len {
@@ -324,8 +329,26 @@ pub trait TextInputClientExt: TextInputClient {
         self.edit(target, text, Selection::caret(caret), None)
     }
 
+    /// Set the selection to the offsets an input method asks for.
+    ///
+    /// A caret that is at `focus` already stays on the line it is on: its
+    /// [affinity](crate::Affinity) is kept. Elsewhere the caret belongs to the text after it.
+    fn set_selection_offsets(&mut self, anchor: usize, focus: usize) {
+        let current = self.selection();
+        let mut selection = Selection::new(anchor, focus);
+        if current.focus == focus {
+            selection.affinity = current.affinity;
+        }
+        self.set_selection(selection);
+    }
+
     /// Replace `target` with `text`, then set the selection and the composition, in the document
-    /// as it is after that.
+    /// as it is after that. The caret keeps the [affinity](crate::Affinity) it had; the one of
+    /// `selection` is ignored.
+    ///
+    /// If the document does not [accept](Edit::accepted) the replacement, the offsets mean
+    /// nothing in it. The selection is left alone then, and so is the composition, except that it
+    /// ends if that was asked for.
     fn edit(
         &mut self,
         target: Range<usize>,
@@ -337,15 +360,15 @@ pub trait TextInputClientExt: TextInputClient {
         let change = (!target.is_empty() || !text.is_empty()).then(|| {
             TextChange::new(target.start.min(self.len()), &self.text(target.clone()), text)
         });
-        if change.is_some() {
-            self.replace(target, text);
-        }
-        if self.composition() != composition {
+        let accepted = change.is_none() || self.replace(target, text);
+        if (accepted || composition.is_none()) && self.composition() != composition {
             self.set_composition(composition.clone());
         }
-        self.set_selection(selection);
+        if accepted {
+            self.set_selection(selection.with_affinity(self.selection().affinity));
+        }
         self.end_batch();
-        Edit { text: change, inserted: text.to_owned(), selection, composition }
+        Edit { accepted, text: change, inserted: text.to_owned(), selection, composition }
     }
 
     /// End the composition, keeping its text.
@@ -398,24 +421,25 @@ pub trait TextInputClientExt: TextInputClient {
             String::new()
         };
         let mut change: Option<TextChange> = None;
+        let mut accepted = true;
         self.begin_batch();
         // Delete the later range first so that the earlier one is not shifted.
         if after > 0 {
             let range = keep.end..keep.end + after;
             change = Some(TextChange::new(range.start, &self.text(range.clone()), ""));
-            self.replace(range, "");
+            accepted = self.replace(range, "");
         }
-        if before > 0 {
+        if before > 0 && accepted {
             let range = keep.start - before..keep.start;
             let removed = TextChange::new(range.start, &self.text(range.clone()), "");
             change = Some(change.map_or(removed.clone(), |change| change.then(&removed)));
-            self.replace(range, "");
+            accepted = self.replace(range, "");
         }
         self.end_batch();
         let selection = Selection::new(selection.anchor - before, selection.focus - before)
             .with_affinity(selection.affinity);
         let composition = composition.map(|range| range.start - before..range.end - before);
-        Edit { text: change, inserted, selection, composition }
+        Edit { accepted, text: change, inserted, selection, composition }
     }
 
     /// [`delete_surrounding`](Self::delete_surrounding) with lengths in UTF-16 code units, as
@@ -448,9 +472,20 @@ pub trait TextInputClientExt: TextInputClient {
 
 impl<C: TextInputClient + ?Sized> TextInputClientExt for C {}
 
+/// Clamp `offset` to the document and round it down to a `char` boundary.
+pub(crate) fn floor_offset<C: TextInputClient + ?Sized>(client: &C, offset: usize) -> usize {
+    let mut offset = offset.min(client.len());
+    // `text` rounds both ends down, so the byte before an offset is only there at a boundary.
+    while offset > 0 && client.text(offset - 1..offset).is_empty() {
+        offset -= 1;
+    }
+    offset
+}
+
 /// An edit that leaves the document as it is.
 fn unchanged<C: TextInputClient + ?Sized>(client: &C) -> Edit {
     Edit {
+        accepted: true,
         text: None,
         inserted: String::new(),
         selection: client.selection(),

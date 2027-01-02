@@ -186,6 +186,9 @@ where
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str) -> bool {
+        if self.traits.read_only {
+            return false;
+        }
         let range = clamp_range(self.editor().raw_text(), range);
         if range.is_empty() && text.is_empty() {
             return true;

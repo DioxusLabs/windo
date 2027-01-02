@@ -139,6 +139,9 @@ impl TextInputClient for SimpleDocument {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str) -> bool {
+        if self.traits.read_only {
+            return false;
+        }
         let range = clamp_range(&self.text, range);
         if range.is_empty() && text.is_empty() {
             return true;
@@ -148,7 +151,8 @@ impl TextInputClient for SimpleDocument {
         self.selection = Selection::new(
             adjust_offset(self.selection.anchor, &range, text.len()),
             adjust_offset(self.selection.focus, &range, text.len()),
-        );
+        )
+        .with_affinity(self.selection.affinity);
         self.composition = self
             .composition
             .take()

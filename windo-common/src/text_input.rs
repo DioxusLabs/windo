@@ -154,7 +154,9 @@ impl WindowTextInput {
             let edit = apply_ime_event(client, ime);
             let mut reported = lock(&self.state).updates.take();
             if let Some(edit) = edit {
-                reported.acknowledge(&edit, client);
+                // If it wasn't made as asked, `flush` sends what the document is like instead, and
+                // resets the input method if it composes something that the document does not.
+                let _ = reported.acknowledge(&edit, client);
                 // The caret moved: the candidate window has to follow it.
                 reported.push(TextInputUpdate::LayoutChanged);
             }
@@ -264,6 +266,13 @@ impl TextInputRegistry {
         window.is_some_and(|window| window.apply(app, ime))
     }
 
+    /// The window got or lost focus, and with it perhaps the document in it.
+    fn focus_changed(&self, id: WindowId) {
+        if let Some(window) = self.windows().into_iter().find(|window| window.id == id) {
+            window.text_input_changed(TextInputUpdate::Reset);
+        }
+    }
+
     fn remove(&self, id: WindowId) {
         lock(&self.windows).retain(|window| window.upgrade().is_some_and(|window| window.id != id));
     }
@@ -319,6 +328,10 @@ impl<A: ApplicationHandler> ApplicationHandler for TextInputHandler<A> {
     ) {
         match event {
             WindowEvent::Ime(ime) if self.registry.apply(&mut self.app, window_id, &ime) => {},
+            WindowEvent::Focused(_) => {
+                self.registry.focus_changed(window_id);
+                self.app.window_event(event_loop, window_id, event);
+            },
             WindowEvent::Destroyed => {
                 self.registry.remove(window_id);
                 self.app.window_event(event_loop, window_id, event);
@@ -358,11 +371,7 @@ impl<A: ApplicationHandler> ApplicationHandler for TextInputHandler<A> {
         self.flush();
     }
 
-    fn text_input(
-        &mut self,
-        window_id: WindowId,
-        f: &mut dyn FnMut(&mut dyn TextInputClient),
-    ) -> bool {
+    fn text_input(&mut self, window_id: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
         self.app.text_input(window_id, f)
     }
 
@@ -423,8 +432,10 @@ mod tests {
 
         fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 
-        fn text_input(&mut self, _: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) -> bool {
-            self.0.as_mut().map(|document| f(document)).is_some()
+        fn text_input(&mut self, _: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
+            if let Some(document) = &mut self.0 {
+                f(document);
+            }
         }
     }
 
@@ -497,6 +508,37 @@ mod tests {
         let (registry, window, requests) = setup();
         registry.flush(&mut App(Some(document(&window, ""))));
         assert_eq!(take(&requests), ["enable"]);
+    }
+
+    #[test]
+    fn window_focus_turns_text_input_on_and_off() {
+        let (registry, window, requests) = setup();
+        let mut app = App(None);
+        registry.flush(&mut app);
+        for (document, expected) in
+            [(Some(document(&window, "")), vec!["enable"]), (None, vec!["disable"])]
+        {
+            app.0 = document;
+            registry.focus_changed(ID);
+            registry.flush(&mut app);
+            assert_eq!(take(&requests), expected);
+        }
+    }
+
+    #[test]
+    fn a_refused_preedit_resets_the_input_method() {
+        let (registry, window, requests) = setup();
+        let mut document = document(&window, "ab");
+        document.traits.read_only = true;
+        let mut app = App(Some(document));
+        registry.flush(&mut app);
+        take(&requests);
+        registry.apply(&mut app, ID, &Ime::Preedit("ni".to_owned(), None));
+        registry.flush(&mut app);
+        assert_eq!(take(&requests), ["disable", "enable"]);
+        let document = app.0.unwrap();
+        assert_eq!((document.as_str(), document.composition()), ("ab", None));
+        assert_eq!(document.selection(), Selection::caret(2));
     }
 
     #[test]

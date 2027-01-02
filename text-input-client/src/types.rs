@@ -296,59 +296,57 @@ impl Default for TextInputTraits {
     }
 }
 
-/// The replacement of one range of text.
+/// A change to the text of a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct TextChange {
-    /// The replaced byte range, in the document before the change.
-    pub range: Range<usize>,
-    /// The length in bytes of the text now in its place.
-    pub new_len: usize,
-    /// How many UTF-16 code units longer the document became (negative: shorter).
-    ///
-    /// This is what an adapter that counts in UTF-16 cannot find out afterwards: in the changed
-    /// document it can only look up where the new text ends. The replaced range ended at that
-    /// offset minus this.
-    pub utf16_delta: isize,
+pub enum TextChange {
+    /// One range of text was replaced. See [`new`](Self::new).
+    Replaced {
+        /// The replaced byte range, in the document before the change.
+        range: Range<usize>,
+        /// The length in bytes of the text now in its place.
+        new_len: usize,
+        /// How many UTF-16 code units longer the document became (negative: shorter).
+        ///
+        /// This is what an adapter that counts in UTF-16 cannot find out afterwards: in the
+        /// changed document it can only look up where the new text ends. The replaced range ended
+        /// at that offset minus this.
+        utf16_delta: isize,
+    },
+    /// Any of the text may be different. Prefer [`Replaced`](Self::Replaced), since input methods
+    /// can keep little of their state across this one.
+    Everything,
 }
 
 impl TextChange {
     /// The replacement of `removed`, the text that was at `start`, with `inserted`.
     pub fn new(start: usize, removed: &str, inserted: &str) -> Self {
         let utf16 = |text: &str| text.chars().map(char::len_utf16).sum::<usize>() as isize;
-        Self {
+        Self::Replaced {
             range: start..start + removed.len(),
             new_len: inserted.len(),
             utf16_delta: utf16(inserted) - utf16(removed),
         }
     }
 
-    /// An unknown change: any of the text may be different. Prefer [`new`](Self::new), since input
-    /// methods can keep little of their state across this one.
-    pub const fn everything() -> Self {
-        Self { range: 0..usize::MAX, new_len: usize::MAX, utf16_delta: 0 }
-    }
-
-    /// Whether this is [`everything`](Self::everything), whose other fields say nothing.
-    pub fn is_everything(&self) -> bool {
-        self.range.end == usize::MAX
-    }
-
     /// The smallest single change that covers this one followed by `next`.
     #[must_use]
     pub fn then(&self, next: &Self) -> Self {
-        if self.is_everything() || next.is_everything() {
-            return Self::everything();
-        }
+        let (
+            Self::Replaced { range, new_len, utf16_delta },
+            Self::Replaced { range: next_range, new_len: next_len, utf16_delta: next_delta },
+        ) = (self, next)
+        else {
+            return Self::Everything;
+        };
         // The end of what this inserted, in the document that `next` changes.
-        let inserted_end = self.range.start + self.new_len;
-        let start = self.range.start.min(next.range.start);
+        let inserted_end = range.start + new_len;
+        let start = range.start.min(next_range.start);
         // The end of the combined change in the document between the two.
-        let end = inserted_end.max(next.range.end);
-        Self {
-            range: start..self.range.end + (end - inserted_end),
-            new_len: end - start - next.range.len() + next.new_len,
-            utf16_delta: self.utf16_delta + next.utf16_delta,
+        let end = inserted_end.max(next_range.end);
+        Self::Replaced {
+            range: start..range.end + (end - inserted_end),
+            new_len: end - start - next_range.len() + next_len,
+            utf16_delta: utf16_delta + next_delta,
         }
     }
 }
@@ -445,34 +443,61 @@ impl PendingUpdates {
         *self == Self::default()
     }
 
-    /// Drop the reports that `edit`, which the input method asked for, accounts for.
+    /// Drop the reports that `edit`, which the input method asked for, accounts for. Returns
+    /// whether the document made the edit as asked.
     ///
     /// These are the updates reported while `edit` was made. What remains is what the document
-    /// did beyond that, such as filtering or reformatting the text, and has to be passed on to
-    /// the input method like any other change.
-    pub fn acknowledge(&mut self, edit: &Edit, client: &dyn TextInputClient) {
-        if self.reset {
-            return;
+    /// did beyond that, and has to be passed on to the input method like any other change:
+    ///
+    /// - After `true`, it is relative to the document *after* the edit, which is what an input
+    ///   method expects that goes on as if its edit was made.
+    /// - After `false`, it is relative to the document *before* the edit. The document refused the
+    ///   edit, or filtered or reformatted the text, or there is another document now. Tell the
+    ///   input method that the edit failed and pass on what remains, or if it can't be told that,
+    ///   restart it.
+    #[must_use]
+    pub fn acknowledge(&mut self, edit: &Edit, client: &dyn TextInputClient) -> bool {
+        if self.reset || !edit.accepted {
+            return false;
         }
-        let as_asked = match &edit.text {
-            _ if self.text != edit.text => false,
-            Some(change) => {
-                let end = change.range.start + change.new_len;
-                client.text(change.range.start..end) == edit.inserted
-            },
-            None => true,
-        };
-        if !as_asked {
-            // A document that didn't change is one that refused the edit.
-            self.text.get_or_insert(TextChange::everything());
-            return;
+        if let Some(asked) = &edit.text {
+            if !is_as_asked(asked, &edit.inserted, self.text.as_ref(), client) {
+                // The document claims to have made the edit but did not report it.
+                self.text.get_or_insert(TextChange::Everything);
+                return false;
+            }
+            self.text = None;
         }
-        self.text = None;
         // The caret's affinity is the document's to choose.
         let (selection, wanted) = (client.selection(), edit.selection);
         self.selection = (selection.anchor, selection.focus) != (wanted.anchor, wanted.focus);
         self.composition = client.composition() != edit.composition;
+        true
     }
+}
+
+/// Whether `reported` is the change `asked`, which put `inserted` in the document, or only the part
+/// of it that made a difference.
+fn is_as_asked(
+    asked: &TextChange,
+    inserted: &str,
+    reported: Option<&TextChange>,
+    client: &dyn TextInputClient,
+) -> bool {
+    let TextChange::Replaced { range, new_len, .. } = asked else {
+        return false;
+    };
+    let same_growth = match reported {
+        None => range.len() == *new_len,
+        Some(TextChange::Everything) => false,
+        // A change of the same growth inside `range` leaves everything outside of it alone.
+        Some(TextChange::Replaced { range: part, new_len: part_len, .. }) => {
+            range.start <= part.start
+                && part.end <= range.end
+                && range.len() + part_len == part.len() + new_len
+        },
+    };
+    same_growth && client.text(range.start..range.start + new_len) == inserted
 }
 
 /// An edit as the input method asked for it: what the document looks like if it did exactly that.
@@ -482,6 +507,9 @@ impl PendingUpdates {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Edit {
+    /// What [`TextInputClient::replace`] returned: `false` if the document did not change the text
+    /// as asked. It has its own selection and composition then, not the ones below.
+    pub accepted: bool,
     pub text: Option<TextChange>,
     /// The text that is in the changed range after the edit.
     pub inserted: String,

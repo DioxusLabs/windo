@@ -445,20 +445,23 @@ fn text_changes_merge_into_the_smallest_change_covering_them() {
         for (range, text) in *edits {
             doc.replace(range.clone(), text);
         }
-        let change = pending.lock().unwrap().text.clone().unwrap();
+        let change = pending.lock().unwrap().text.clone();
+        let Some(TextChange::Replaced { range: changed, new_len, utf16_delta }) = change else {
+            panic!("{edits:?}: {change:?}");
+        };
         let new = doc.as_str();
         // What is outside the change is the same before and after.
-        assert_eq!(old[..change.range.start], new[..change.range.start]);
-        let new_end = change.range.start + change.new_len;
-        assert_eq!(old[change.range.end..], new[new_end..], "{edits:?}");
+        assert_eq!(old[..changed.start], new[..changed.start]);
+        let new_end = changed.start + new_len;
+        assert_eq!(old[changed.end..], new[new_end..], "{edits:?}");
         let utf16 = |text: &str| text.encode_utf16().count() as isize;
-        assert_eq!(change.utf16_delta, utf16(new) - utf16(old), "{edits:?}");
+        assert_eq!(utf16_delta, utf16(new) - utf16(old), "{edits:?}");
     }
 
     let typed = TextChange::new(3, "", "x");
     assert_eq!(typed.then(&TextChange::new(4, "", "y")), TextChange::new(3, "", "xy"));
-    assert!(typed.then(&TextChange::everything()).is_everything());
-    assert!(TextChange::everything().then(&typed).is_everything());
+    assert_eq!(typed.then(&TextChange::Everything), TextChange::Everything);
+    assert_eq!(TextChange::Everything.then(&typed), TextChange::Everything);
 }
 
 #[test]
@@ -484,43 +487,127 @@ fn own_edits_are_acknowledged() {
         pending.lock().unwrap().take();
         let edit = edit(&mut doc);
         let mut pending = pending.lock().unwrap();
-        pending.acknowledge(&edit, &doc);
+        assert!(pending.acknowledge(&edit, &doc), "edit {index}");
         assert!(pending.is_empty(), "edit {index}: {pending:?}");
     }
 }
 
 #[test]
 fn what_a_document_does_beyond_the_edit_is_kept() {
-    // It reformats.
+    let acknowledge = |pending: &Mutex<PendingUpdates>, edit: &Edit, doc: &SimpleDocument| {
+        let mut pending = pending.lock().unwrap();
+        (pending.acknowledge(edit, doc), pending.take())
+    };
+
+    // It reformats. The range and the length are the same, but not the text.
     let (mut doc, pending) = tracked("");
     let edit = doc.commit_text("ab");
     doc.replace(0..2, "AB");
-    pending.lock().unwrap().acknowledge(&edit, &doc);
-    // The range and the length are the same, but not the text.
-    assert!(pending.lock().unwrap().text.is_some());
+    let (as_asked, left) = acknowledge(&pending, &edit, &doc);
+    assert!(!as_asked);
+    assert_eq!(left.text, Some(TextChange::new(0, "", "AB")));
 
-    // It limits the length.
+    // It limits the length. What is left is relative to the document before the edit.
     let (mut doc, pending) = tracked("");
     let edit = doc.commit_text("abc");
     doc.replace(2..3, "");
-    pending.lock().unwrap().acknowledge(&edit, &doc);
-    assert_eq!(pending.lock().unwrap().text, Some(TextChange::new(0, "", "ab")));
+    let (as_asked, left) = acknowledge(&pending, &edit, &doc);
+    assert!(!as_asked);
+    assert_eq!(left.text, Some(TextChange::new(0, "", "ab")));
 
-    // It refuses the edit.
-    let (doc, pending) = tracked("");
-    let edit = SimpleDocument::new("").commit_text("abc");
-    pending.lock().unwrap().acknowledge(&edit, &doc);
-    assert_eq!(pending.lock().unwrap().text, Some(TextChange::everything()));
+    // It refuses the edit. There is nothing to report.
+    let (mut doc, pending) = tracked("ab");
+    doc.traits.read_only = true;
+    let edit = doc.commit_text("abc");
+    let (as_asked, left) = acknowledge(&pending, &edit, &doc);
+    assert!(!as_asked && left.is_empty());
 
-    // It switches to another document, or only moves the field.
+    // It claims to have made an edit that it didn't report.
+    let (doc, pending) = tracked("abb");
+    let edit = SimpleDocument::new("a").commit_text("b");
+    let (as_asked, left) = acknowledge(&pending, &edit, &doc);
+    assert!(!as_asked);
+    assert_eq!(left.text, Some(TextChange::Everything));
+
+    // It moves the field, or there is another document.
     let (mut doc, pending) = tracked("");
     let edit = doc.commit_text("abc");
     doc.notify(TextInputUpdate::LayoutChanged);
-    pending.lock().unwrap().acknowledge(&edit, &doc);
-    assert!(pending.lock().unwrap().layout && pending.lock().unwrap().text.is_none());
+    let (as_asked, left) = acknowledge(&pending, &edit, &doc);
+    assert!(as_asked && left.layout && left.text.is_none());
     doc.notify(TextInputUpdate::Reset);
-    pending.lock().unwrap().acknowledge(&edit, &doc);
-    assert!(pending.lock().unwrap().reset);
+    let (as_asked, left) = acknowledge(&pending, &edit, &doc);
+    assert!(!as_asked && left.reset);
+}
+
+#[test]
+fn reports_of_only_the_difference_are_acknowledged() {
+    let edit = |old: &str, text: &str| {
+        let mut doc = SimpleDocument::new(old);
+        (doc.edit(1..3, text, Selection::caret(1 + text.len()), None), doc)
+    };
+    let acknowledged = |edit: &Edit, doc: &SimpleDocument, change: Option<TextChange>| {
+        let mut pending = PendingUpdates::new();
+        pending.text = change;
+        pending.acknowledge(edit, doc) && pending.is_empty()
+    };
+
+    let (longer, doc) = edit("abcd", "bcx");
+    assert!(acknowledged(&longer, &doc, Some(TextChange::new(3, "", "x"))));
+    assert!(acknowledged(&longer, &doc, Some(TextChange::new(1, "bc", "bcx"))));
+    // Something else changed too.
+    assert!(!acknowledged(&longer, &doc, Some(TextChange::new(3, "d", "xd"))));
+    assert!(!acknowledged(&longer, &doc, Some(TextChange::new(3, "", "xy"))));
+    assert!(!acknowledged(&longer, &doc, Some(TextChange::Everything)));
+    assert!(!acknowledged(&longer, &doc, None));
+
+    let (same, doc) = edit("abcd", "bc");
+    assert!(acknowledged(&same, &doc, None));
+}
+
+#[test]
+fn a_refused_edit_moves_nothing() {
+    let edits: &[fn(&mut SimpleDocument) -> Edit] = &[
+        |doc| doc.set_composing_text("xyz", Some(0..1)),
+        |doc| doc.commit_text("xyz"),
+        |doc| doc.delete_surrounding(1, 1),
+    ];
+    for edit in edits {
+        let mut doc = SimpleDocument::new("abcde");
+        doc.set_selection(Selection::new(4, 2));
+        doc.traits.read_only = true;
+        assert!(!edit(&mut doc).accepted);
+        assert_eq!(doc.as_str(), "abcde");
+        assert_eq!(doc.selection(), Selection::new(4, 2));
+        assert_eq!(doc.composition(), None);
+        assert_eq!(doc.batch_depth(), 0);
+    }
+
+    // A composition that the input method ended does end.
+    let mut doc = SimpleDocument::new("");
+    doc.set_composing_text("ni", None);
+    doc.traits.read_only = true;
+    assert!(!doc.set_composing_text("nih", None).accepted);
+    assert_eq!(doc.composition(), Some(0..2));
+    assert!(!doc.commit_text("你").accepted);
+    assert_eq!((doc.as_str(), doc.composition()), ("ni", None));
+}
+
+#[test]
+fn a_stale_utf16_anchor_does_not_panic() {
+    let mut anchor = Utf16Anchor::new();
+    let long = SimpleDocument::new("a".repeat(100));
+    for text in ["", "ab", &"日".repeat(40), &"😀".repeat(40)] {
+        let doc = SimpleDocument::new(text);
+        for offset in [0, 1, 50, 60, 99, usize::MAX] {
+            anchor.to_utf16(&long, 100);
+            anchor.to_utf16(&doc, offset);
+            anchor.to_utf16(&long, 100);
+            anchor.to_utf8(&doc, offset);
+        }
+        anchor.update(&TextInputUpdate::Reset);
+        assert_eq!(anchor.to_utf16(&doc, usize::MAX), text.encode_utf16().count());
+    }
 }
 
 #[test]
@@ -550,11 +637,10 @@ fn utf16_anchor() {
     for (range, text) in [(0..1, "😀日"), (1000..1101, "x"), (1900..1950, "")] {
         anchor.to_utf16(&doc, 1050);
         let range = clamp_range(doc.doc.as_str(), range);
-        let mut updates = PendingUpdates::new();
         let removed = doc.text(range.clone()).into_owned();
-        updates.push(TextInputUpdate::TextChanged(TextChange::new(range.start, &removed, text)));
+        let change = TextChange::new(range.start, &removed, text);
         doc.replace(range, text);
-        anchor.update(&updates);
+        anchor.update(&TextInputUpdate::TextChanged(change));
         for offset in [1060, 0, doc.len()] {
             let mut anchor = anchor;
             let expected = doc.utf8_to_utf16(offset);
@@ -571,6 +657,23 @@ fn affinity_is_kept() {
     assert_eq!(doc.selection().focus_caret(), end_of_line);
     assert_ne!(doc.selection(), Selection::new(0, 2));
     assert_eq!(Selection::from(end_of_line), Selection::caret(2).with_affinity(Affinity::Upstream));
+
+    // An input method that sets the same offsets, or edits elsewhere, doesn't move the caret to the
+    // other line.
+    doc.set_selection_offsets(0, 2);
+    assert_eq!(doc.selection().focus_caret(), end_of_line);
+    doc.set_selection_offsets(2, 2);
+    assert_eq!(doc.selection().focus_caret(), end_of_line);
+    doc.commit_text("x");
+    assert_eq!(doc.selection().affinity, Affinity::Upstream);
+    doc.delete_surrounding(1, 0);
+    assert_eq!(doc.selection().focus_caret(), end_of_line);
+    doc.set_selection_offsets(1, 1);
+    assert_eq!(doc.selection(), Selection::caret(1));
+    // The application can.
+    doc.set_selection(Selection::from(end_of_line));
+    doc.set_selection(Selection::caret(2));
+    assert_eq!(doc.selection(), Selection::caret(2));
 }
 
 #[test]

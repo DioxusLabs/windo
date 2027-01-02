@@ -1520,8 +1520,9 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     /// Show the on-screen keyboard for the document that has focus.
     ///
     /// The keyboard is shown when a text field gets focus, which is when
-    /// [`TextInputUpdate::Reset`] is reported and [`ApplicationHandler::text_input`] has a
-    /// document, and hidden when none has focus any more, so most applications need not call this.
+    /// [`TextInputUpdate::Reset`] is reported or the window gets focus and
+    /// [`ApplicationHandler::text_input`] has a document, and hidden when none has focus any more,
+    /// so most applications need not call this.
     /// It is for bringing the keyboard back after [`hide_keyboard`](Self::hide_keyboard) or
     /// after the user closed it, for example when the user taps the field: the system does not
     /// show it again by itself. Without a focused document, and where there is no on-screen
@@ -1537,8 +1538,8 @@ pub trait Window: Any + Send + Sync + fmt::Debug {
     /// Dismiss the on-screen keyboard while the document keeps focus and stays the target of text
     /// input.
     ///
-    /// The keyboard stays away until [`show_keyboard`](Self::show_keyboard) is called or
-    /// [`TextInputUpdate::Reset`] is reported, also when the window loses focus in between.
+    /// The keyboard stays away until [`show_keyboard`](Self::show_keyboard) is called,
+    /// [`TextInputUpdate::Reset`] is reported, or the window gets focus again.
     ///
     /// Like `show_keyboard`, this only records the request.
     fn hide_keyboard(&self);

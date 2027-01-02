@@ -1,6 +1,6 @@
 use dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use text_input_client::{
-    Movement, Point, Purpose, Selection, SimpleDocument, TextAction, TextInputClient,
+    Movement, Point, Purpose, Selection, SimpleDocument, TextAction, TextChange, TextInputClient,
     TextInputTraits, WindowSpace,
 };
 
@@ -25,8 +25,10 @@ fn commit(text: &str) -> Ime {
 
 /// The range and the length that `event` replaced.
 fn apply(d: &mut dyn TextInputClient, event: &Ime) -> Option<(std::ops::Range<usize>, usize)> {
-    let change = apply_ime_event(d, event)?.text?;
-    Some((change.range, change.new_len))
+    match apply_ime_event(d, event)?.text? {
+        TextChange::Replaced { range, new_len, .. } => Some((range, new_len)),
+        TextChange::Everything => panic!("an input method edits a range"),
+    }
 }
 
 fn changed(

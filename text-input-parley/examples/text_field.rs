@@ -259,11 +259,9 @@ impl ApplicationHandler for App {
                 self.layout()
             },
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Focused(focused) => {
-                self.focused = focused;
-                // The answer of `text_input` is another one now.
-                self.field.notify(TextInputUpdate::Reset);
-            },
+            // `text_input` is asked again after this. An application with several fields also
+            // reports `TextInputUpdate::Reset` when focus moves between them.
+            WindowEvent::Focused(focused) => self.focused = focused,
             WindowEvent::KeyboardVisibilityChanged(keyboard) => {
                 // An application with a scrolling document would move the caret out of
                 // `keyboard.occluded` here.
@@ -316,12 +314,11 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn text_input(&mut self, _: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) -> bool {
+    fn text_input(&mut self, _: WindowId, f: &mut dyn FnMut(&mut dyn TextInputClient)) {
         // Having a document is what turns the input method on.
         if self.focused {
             f(&mut self.field);
         }
-        self.focused
     }
 }
 
