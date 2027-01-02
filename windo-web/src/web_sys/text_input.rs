@@ -3,7 +3,7 @@
 //! The browser only edits text that it holds itself, so a copy of the document is given to an
 //! [`EditContext`] on the canvas or, in browsers without one, to a hidden `<textarea>`. What the
 //! browser does to the copy is applied to the document, and what the application reports about the
-//! document is applied to the copy.
+//! document is applied to the copy. The copy of a secret document only has the text being composed.
 //!
 //! [`EditContext`]: https://developer.mozilla.org/en-US/docs/Web/API/EditContext
 
@@ -19,12 +19,14 @@ use web_sys::{
     CompositionEvent, CssStyleDeclaration, Document, DomRect, Event, EventTarget, FocusEvent,
     FocusOptions, HtmlCanvasElement, HtmlElement, HtmlTextAreaElement, InputEvent, KeyboardEvent,
 };
+use windo_core::application::ApplicationHandler;
 use windo_core::keyboard::{Key, NamedKey};
 use windo_core::text_input::text_input_client::{
-    AutoCapitalize, EnterKeyType, Purpose, Rect, Selection, TextAction, TextInputClientExt,
-    TextInputTraits, UpdateQueue,
+    AutoCapitalize, Caret, Edit, EnterKeyType, PendingUpdates, Purpose, Rect, Selection,
+    TextAction, TextInputClientExt, TextInputTraits,
 };
-use windo_core::text_input::{TextInputClient, TextInputUpdate, action_for_key};
+use windo_core::text_input::{TextInputClient, TextInputUpdate, action_for_key, with_text_input};
+use windo_core::window::WindowId;
 
 use super::event;
 use super::event_handle::EventListenerHandle;
@@ -64,7 +66,9 @@ pub struct TextInput {
     /// `None` if the browser supports `EditContext`.
     text_area: Option<TextArea>,
     handler: RefCell<Option<Handler>>,
-    updates: RefCell<UpdateQueue>,
+    reports: Reports,
+    /// What the browser did while the application was busy.
+    queued: RefCell<Vec<TextInputEvent>>,
     session: RefCell<Option<Session>>,
     /// The application asked to show (`true`) or hide the on-screen keyboard.
     keyboard: Cell<Option<bool>>,
@@ -84,15 +88,30 @@ struct TextArea {
     composition_offset: Cell<Option<i32>>,
 }
 
+/// What was reported of the document.
+struct Reports {
+    /// What the browser has not been told yet.
+    pending: RefCell<PendingUpdates>,
+    /// The document was not edited as the browser edited its copy.
+    out_of_step: Cell<bool>,
+}
+
 /// The state while the application has a document.
+#[derive(Default)]
 struct Session {
-    /// The browser's copy of the document.
+    /// The browser's copy of the document. The offsets below are in it.
     text: String,
     selection: Selection,
     /// The range the browser is composing. Empty until it has composed something.
     composition: Option<Range<usize>>,
     /// The document has text marked as being composed.
     marked: bool,
+    traits: TextInputTraits,
+    /// The [generation](PendingUpdates::generation) and the [revision](PendingUpdates::revision)
+    /// of the document that the copy is of.
+    version: (u64, u64),
+    /// The text of the copy has to be compared to the document, whatever is reported.
+    outdated: bool,
     keyboard_hidden: bool,
     edit_context: Option<EditContext>,
     _listeners: Vec<Listener>,
@@ -126,7 +145,8 @@ impl TextInput {
             canvas: canvas.clone(),
             text_area: (!supported).then(|| TextArea::new(document)),
             handler: RefCell::new(None),
-            updates: RefCell::default(),
+            reports: Reports::new(),
+            queued: RefCell::default(),
             session: RefCell::new(None),
             keyboard: Cell::new(None),
             touching: Cell::new(false),
@@ -150,12 +170,17 @@ impl TextInput {
     }
 
     pub fn is_active(&self) -> bool {
-        self.session.borrow().is_some()
+        // It is in use while it works with the document.
+        self.session.try_borrow().map_or(true, |session| session.is_some())
     }
 
     /// Record a change to the document, for the next [`poll`](Self::poll).
     pub fn push_update(&self, update: TextInputUpdate) {
-        self.updates.borrow_mut().push(update);
+        if update == TextInputUpdate::Reset {
+            // A request is for the document that had focus when it was made.
+            self.keyboard.set(None);
+        }
+        self.reports.pending.borrow_mut().push(update);
     }
 
     /// Record a request to show or hide the on-screen keyboard, for the next
@@ -189,58 +214,67 @@ impl TextInput {
         }
     }
 
-    /// Bring the browser up to date with the application's document after a handler callback.
-    pub fn poll(&self, client: Option<&mut dyn TextInputClient>, has_focus: bool) {
-        // There is nothing for the browser to do with a document that it can't edit.
-        let client = client.filter(|client| !client.traits().read_only);
-        let Some(client) = client else {
-            self.updates.take();
-            self.keyboard.set(None);
-            self.stop();
-            return;
-        };
+    /// Record what the browser did, for the next [`handle_queued`](Self::handle_queued).
+    pub fn queue(&self, event: TextInputEvent) {
+        self.queued.borrow_mut().push(event);
+    }
 
-        let (mut changed, mut text, mut traits, mut reset) = (false, false, false, false);
-        {
-            let mut updates = self.updates.borrow_mut();
-            while let Some(update) = updates.pop() {
-                changed = true;
-                match update {
-                    TextInputUpdate::TextChanged { .. } => text = true,
-                    TextInputUpdate::SelectionChanged | TextInputUpdate::LayoutChanged => (),
-                    TextInputUpdate::TraitsChanged => traits = true,
-                    _ => (text, traits, reset) = (true, true, true),
-                }
+    /// Apply what the browser did to the application's document.
+    pub fn handle_queued(&self, app: &mut dyn ApplicationHandler, id: WindowId) {
+        if self.queued.borrow().is_empty() {
+            return;
+        }
+        let events = self.queued.take();
+        with_text_input(app, id, |client| {
+            for event in events {
+                self.handle(client, event);
+            }
+        });
+    }
+
+    /// The window gained or lost focus, and with it perhaps the document in it. To be called
+    /// before the application is told.
+    pub fn focus_changed(&self, app: &mut dyn ApplicationHandler, id: WindowId) {
+        self.handle_queued(app, id);
+        with_text_input(app, id, |client| self.reports.finish_composition(client));
+        self.push_update(TextInputUpdate::Reset);
+    }
+
+    /// Bring the browser up to date with the application's document after a handler callback.
+    pub fn poll(&self, app: &mut dyn ApplicationHandler, id: WindowId, has_focus: bool) {
+        self.handle_queued(app, id);
+
+        // The `<textarea>` can only be used while it is in the page.
+        if self.text_area.is_some() && !self.canvas.is_connected() {
+            if self.is_active() {
+                self.stop();
+                self.push_update(TextInputUpdate::Reset);
+            }
+            return;
+        }
+
+        let updates = self.reports.pending.borrow_mut().take();
+        let outdated = self.session.borrow().as_ref().is_some_and(|session| session.outdated);
+        if !updates.is_empty() || outdated || self.reports.out_of_step.get() {
+            let active =
+                with_text_input(app, id, |client| self.update(client, &updates)).unwrap_or(false);
+            self.reports.out_of_step.set(false);
+            if !active {
+                self.stop();
             }
         }
 
         let mut session = self.session.borrow_mut();
-        if session.is_none() {
-            let Some(new) = self.start() else {
-                return;
-            };
-            *session = Some(new);
-            (changed, text, traits) = (true, true, true);
-            // The on-screen keyboard is shown along with a new document.
-            if self.keyboard.get().is_none() {
-                self.keyboard.set(Some(true));
-            }
-        }
-        let session = session.as_mut().expect("the session was just started");
-
-        if changed {
-            self.sync(client, session, text, reset);
-        }
-
+        let Some(session) = session.as_mut() else {
+            self.keyboard.set(None);
+            return;
+        };
         let element = self.element();
         if let Some(visible) = self.keyboard.get()
             && session.keyboard_hidden == visible
         {
             session.keyboard_hidden = !visible;
-            traits = true;
-        }
-        if traits {
-            set_traits(element, &client.traits(), session.keyboard_hidden);
+            set_traits(element, &session.traits, session.keyboard_hidden);
         }
 
         if !has_focus || self.touching.get() {
@@ -251,6 +285,34 @@ impl TextInput {
         if show || self.text_area().is_some_and(|text_area| !is_active(text_area)) {
             focus(element);
         }
+    }
+
+    /// Returns whether there is something for the browser to edit.
+    fn update(&self, client: &mut dyn TextInputClient, updates: &PendingUpdates) -> bool {
+        let traits = client.traits();
+        if traits.read_only {
+            self.reports.finish_composition(client);
+            return false;
+        }
+        let mut session = self.session.borrow_mut();
+        let started = session.is_none();
+        if started {
+            *session = self.start();
+        }
+        let Some(session) = session.as_mut() else {
+            return false;
+        };
+        // The on-screen keyboard is shown along with a new document.
+        if (started || updates.reset) && self.keyboard.get().is_none() {
+            self.keyboard.set(Some(true));
+        }
+        if started || traits != session.traits {
+            set_traits(self.element(), &traits, session.keyboard_hidden);
+            session.outdated |= traits.is_secret() != session.traits.is_secret();
+            session.traits = traits;
+        }
+        self.sync(client, session, updates);
+        true
     }
 
     /// Stop text input, if it is on.
@@ -276,13 +338,6 @@ impl TextInput {
     /// The window lost focus, and will not hear of the release of its keys.
     pub fn forget_keys(&self) {
         self.keys.borrow_mut().clear();
-    }
-
-    /// The window lost focus, which ends the composition.
-    pub fn finish_composition(&self, client: &mut dyn TextInputClient) {
-        if let Some(session) = self.session.borrow_mut().as_mut() {
-            session.end_composition(client);
-        }
     }
 
     /// What a pressed key does. Keys that type text are left to the browser while there is a
@@ -365,19 +420,19 @@ impl TextInput {
         platform.starts_with("Mac") || platform.starts_with("iP")
     }
 
-    /// Apply what the browser did to the application's document.
-    pub fn handle(&self, client: &mut dyn TextInputClient, event: TextInputEvent) {
+    fn handle(&self, client: &mut dyn TextInputClient, event: TextInputEvent) {
         let mut session = self.session.borrow_mut();
         let Some(session) = session.as_mut() else {
             return;
         };
+        let reports = &self.reports;
         match event {
             TextInputEvent::TextAreaChanged => {
                 let Some(text_area) = &self.text_area else {
                     return;
                 };
                 let (text, selection) = text_area.contents();
-                session.apply(client, text, selection);
+                session.apply(client, reports, text, selection);
             },
             TextInputEvent::TextUpdate { range, text: inserted, selection } => {
                 let range = to_utf8(&session.text, range.start)..to_utf8(&session.text, range.end);
@@ -386,21 +441,21 @@ impl TextInput {
                 text.replace_range(range.clone(), &inserted);
                 let selection =
                     Selection::new(to_utf8(&text, selection.0), to_utf8(&text, selection.1));
-                session.replace(client, range, &inserted, text, selection);
+                session.replace(client, reports, range, &inserted, text, selection);
             },
-            TextInputEvent::CompositionStart { text } => {
-                let selection = session.selection.range();
-                // On-screen keyboards also compose text that is already in the document.
-                let existing =
-                    selection.end.checked_sub(text.len()).map(|start| start..selection.end);
-                let range = existing
-                    .filter(|range| session.text.get(range.clone()) == Some(text.as_str()))
-                    .filter(|range| !range.is_empty())
-                    .unwrap_or(selection);
-                session.composition = Some(range);
+            TextInputEvent::CompositionStart { text } => session.start_composition(&text),
+            TextInputEvent::CompositionEnd => {
+                // Firefox sends this before the event for the last change.
+                if let Some(text_area) = &self.text_area {
+                    let (text, selection) = text_area.contents();
+                    session.apply(client, reports, text, selection);
+                }
+                session.end_composition(client, reports);
             },
-            TextInputEvent::CompositionEnd => session.end_composition(client),
             TextInputEvent::Enter => {
+                if session.version.0 != reports.version().0 {
+                    return;
+                }
                 let traits = client.traits();
                 if traits.multiline && traits.enter_key == EnterKeyType::Default {
                     if !client.perform_action(TextAction::InsertLineBreak) {
@@ -414,12 +469,16 @@ impl TextInput {
                 let Some(edit_context) = &session.edit_context else {
                     return;
                 };
+                if session.version != reports.version() {
+                    return;
+                }
+                let copied = session.copied_range(client).start;
                 let start = to_utf8(&session.text, range.start);
                 let end = to_utf8(&session.text, range.end);
                 let rects = Array::new();
                 let mut last = Rect::default();
                 for (offset, ch) in session.text[start..end.max(start)].char_indices() {
-                    let offset = start + offset;
+                    let offset = copied + start + offset;
                     last = client.rect_for_range(offset..offset + ch.len_utf8()).unwrap_or(last);
                     let rect = self.to_client_rect(last);
                     for _ in 0..ch.len_utf16() {
@@ -438,32 +497,22 @@ impl TextInput {
         &self,
         client: &mut dyn TextInputClient,
         session: &mut Session,
-        text_changed: bool,
-        reset: bool,
+        updates: &PendingUpdates,
     ) {
-        let selection = client.selection();
-        let text = text_changed.then(|| {
-            // A `<textarea>` turns these into line feeds, which could change the length.
-            client.text(0..client.len()).replace('\r', " ")
-        });
-        let change = text.and_then(|text| {
+        if session.must_restart(client, &self.reports, updates) {
+            session.end_composition(client, &self.reports);
+            self.restart(session);
+        } else if updates.reset || self.reports.out_of_step.get() {
+            // What the input method enters next would replace it.
+            self.reports.finish_composition(client);
+        }
+
+        let selection = session.copied_selection(client);
+        let change = session.copied_text(client, updates).and_then(|text| {
             let (range, inserted) = difference(&session.text, &text, selection.focus)?;
             let inserted = text[inserted].to_owned();
             Some((range, inserted, text))
         });
-
-        // The browser's own edits are in the copy already, so this is a change by the application.
-        // The input method can't deal with one in the middle of a composition.
-        if session.composition.is_some()
-            && (reset
-                || change.is_some()
-                || selection != session.selection
-                || (session.marked && client.composition() != session.composition))
-        {
-            session.end_composition(client);
-            self.restart(session);
-        }
-
         if let Some((range, inserted, text)) = change {
             let (start, end) =
                 (to_utf16(&session.text, range.start), to_utf16(&session.text, range.end));
@@ -478,6 +527,8 @@ impl TextInput {
         } else if selection != session.selection {
             self.set_selection(session, selection);
         }
+        session.outdated = false;
+        session.version = self.reports.version();
         self.update_bounds(client, session);
     }
 
@@ -495,19 +546,27 @@ impl TextInput {
 
     /// Tell the browser where the text is, for the input method's windows.
     fn update_bounds(&self, client: &mut dyn TextInputClient, session: &Session) {
-        let selection = session.selection.range();
+        let selection = client.selection();
         if let Some(edit_context) = &session.edit_context {
             let control = match client.bounds() {
                 Some(bounds) => self.to_client_rect(bounds),
                 None => self.canvas.get_bounding_client_rect(),
             };
             edit_context.update_control_bounds(&control);
-            if let Some(rect) = client.rect_for_range(selection) {
+            let rect = if selection.is_collapsed() {
+                client.caret_rect(selection.focus_caret())
+            } else {
+                client.rect_for_range(selection.range())
+            };
+            if let Some(rect) = rect {
                 edit_context.update_selection_bounds(&self.to_client_rect(rect));
             }
         } else if let Some(text_area) = &self.text_area {
-            let start = session.composition.as_ref().map_or(selection.start, |range| range.start);
-            if let Some(rect) = client.rect_for_range(start..start) {
+            let composition = client.composition().filter(|_| session.marked);
+            let start = composition.map_or(selection.start(), |range| range.start);
+            let caret =
+                if start == selection.focus { selection.focus_caret() } else { Caret::from(start) };
+            if let Some(rect) = client.caret_rect(caret) {
                 let canvas = self.canvas.get_bounding_client_rect();
                 text_area.place(&self.to_client_rect(rect), &canvas, session.composition.is_some());
             }
@@ -538,20 +597,8 @@ impl TextInput {
     /// Turn text input on, with an empty copy.
     fn start(&self) -> Option<Session> {
         let handler = self.handler.borrow().clone()?;
-        let mut session = Session {
-            text: String::new(),
-            selection: Selection::default(),
-            composition: None,
-            marked: false,
-            keyboard_hidden: false,
-            edit_context: None,
-            _listeners: Vec::new(),
-        };
+        let mut session = Session { outdated: true, ..Session::default() };
         if let Some(text_area) = &self.text_area {
-            // An element can only be focused while it is in the page.
-            if !self.canvas.is_connected() {
-                return None;
-            }
             self.canvas.parent_node()?.insert_before(&text_area.element, None).ok()?;
             text_area.element.set_value("");
             session._listeners = text_area.listeners(&handler);
@@ -590,22 +637,141 @@ impl TextInput {
     }
 }
 
+impl Reports {
+    fn new() -> Self {
+        let this = Self { pending: RefCell::default(), out_of_step: Cell::new(false) };
+        // Whether there is a document is not known yet.
+        this.pending.borrow_mut().push(TextInputUpdate::Reset);
+        this
+    }
+
+    fn version(&self) -> (u64, u64) {
+        let pending = self.pending.borrow();
+        (pending.generation(), pending.revision())
+    }
+
+    /// Make an edit that the browser made to its copy. Anything else that the document did with it
+    /// is left in `pending`.
+    fn edit(
+        &self,
+        client: &mut dyn TextInputClient,
+        edit: impl FnOnce(&mut dyn TextInputClient) -> Edit,
+    ) {
+        // Keep what the application reported apart from what the document reports of this edit.
+        let mut updates = self.pending.borrow_mut().take();
+        let asked = edit(client);
+        let mut reported = self.pending.borrow_mut().take();
+        if !reported.acknowledge(&asked, client) {
+            self.out_of_step.set(true);
+        }
+        updates.append(reported);
+        *self.pending.borrow_mut() = updates;
+    }
+
+    fn finish_composition(&self, client: &mut dyn TextInputClient) {
+        if client.composition().is_some() {
+            self.edit(client, |client| client.finish_composition());
+        }
+    }
+}
+
 impl Session {
-    fn end_composition(&mut self, client: &mut dyn TextInputClient) {
+    /// The part of the document that the browser has, or should have, a copy of.
+    fn copied_range(&self, client: &dyn TextInputClient) -> Range<usize> {
+        if !self.traits.is_secret() {
+            return 0..client.len();
+        }
+        let start = client.selection().start();
+        client.composition().filter(|_| self.marked).unwrap_or(start..start)
+    }
+
+    /// The text that the copy should have, if it can be different from what it has.
+    fn copied_text(
+        &self,
+        client: &dyn TextInputClient,
+        updates: &PendingUpdates,
+    ) -> Option<String> {
+        let changed = updates.reset || updates.text.is_some() || self.outdated;
+        (changed || self.traits.is_secret()).then(|| {
+            // A `<textarea>` turns these into line feeds, which could change the length.
+            client.text(self.copied_range(client)).replace('\r', " ")
+        })
+    }
+
+    /// The selection that the copy should have.
+    fn copied_selection(&self, client: &dyn TextInputClient) -> Selection {
+        let copied = self.copied_range(client);
+        let offset = |offset: usize| offset.clamp(copied.start, copied.end) - copied.start;
+        let selection = client.selection();
+        Selection::new(offset(selection.anchor), offset(selection.focus))
+    }
+
+    /// Whether the document is not as the browser left it in the middle of a composition, which
+    /// the input method can't deal with.
+    fn must_restart(
+        &self,
+        client: &dyn TextInputClient,
+        reports: &Reports,
+        updates: &PendingUpdates,
+    ) -> bool {
+        let Some(composition) = &self.composition else {
+            return false;
+        };
+        let copied = self.copied_range(client);
+        let selection = client.selection().range();
+        let marked = client.composition();
+        updates.reset
+            || reports.out_of_step.get()
+            || self.outdated
+            || (self.marked
+                && marked != Some(composition.start + copied.start..composition.end + copied.start))
+            || self.copied_selection(client) != self.selection
+            || (self.marked && (selection.start < copied.start || selection.end > copied.end))
+            || self.copied_text(client, updates).is_some_and(|text| text != self.text)
+    }
+
+    fn start_composition(&mut self, text: &str) {
+        let selection = self.selection.range();
+        // On-screen keyboards also compose text that is already in the document.
+        let existing = selection.end.checked_sub(text.len()).map(|start| start..selection.end);
+        let range = existing
+            .filter(|range| self.text.get(range.clone()) == Some(text))
+            .filter(|range| !range.is_empty())
+            .unwrap_or(selection);
+        self.composition = Some(range);
+    }
+
+    fn end_composition(&mut self, client: &mut dyn TextInputClient, reports: &Reports) {
         self.composition = None;
-        if std::mem::take(&mut self.marked) && client.composition().is_some() {
-            client.finish_composition();
+        // The copy of a secret does not keep the text.
+        self.outdated |= self.traits.is_secret();
+        if std::mem::take(&mut self.marked) {
+            reports.finish_composition(client);
         }
     }
 
     /// The browser's copy now has this text and selection.
-    fn apply(&mut self, client: &mut dyn TextInputClient, text: String, selection: Selection) {
+    fn apply(
+        &mut self,
+        client: &mut dyn TextInputClient,
+        reports: &Reports,
+        text: String,
+        selection: Selection,
+    ) {
         if let Some((range, inserted)) = difference(&self.text, &text, selection.focus) {
             let inserted = text[inserted].to_owned();
-            self.replace(client, range, &inserted, text, selection);
+            self.replace(client, reports, range, &inserted, text, selection);
         } else if selection != self.selection {
             self.selection = selection;
-            client.set_selection(selection);
+            if self.version != reports.version() {
+                self.outdated = true;
+                return;
+            }
+            if self.traits.is_secret() && !self.marked {
+                return;
+            }
+            let start = self.copied_range(client).start;
+            client.set_selection_offsets(start + selection.anchor, start + selection.focus);
         }
     }
 
@@ -613,34 +779,56 @@ impl Session {
     fn replace(
         &mut self,
         client: &mut dyn TextInputClient,
+        reports: &Reports,
         range: Range<usize>,
         inserted: &str,
         text: String,
         selection: Selection,
     ) {
-        client.begin_batch();
-        if let Some(composition) = &mut self.composition {
-            let old = composition.start.min(range.start)..composition.end.max(range.end);
-            let new = old.start..old.end - range.len() + inserted.len();
-            let composed = &text[new.clone()];
-            let cursor = selection.start().clamp(new.start, new.end) - new.start
-                ..selection.end().clamp(new.start, new.end) - new.start;
-            set_replacement_range(client, old);
-            client.set_composing_text(composed, Some(cursor));
-            self.marked = !composed.is_empty();
-            *composition = new;
-        } else if inserted.is_empty() {
-            client.replace(range, "");
+        let current = self.composition.clone().unwrap_or_else(|| self.selection.range());
+        let composing = self.composition.is_some();
+        // While composing, the composition includes everything that the browser changes.
+        let target = if composing {
+            current.start.min(range.start)..current.end.max(range.end)
         } else {
-            set_replacement_range(client, range);
-            client.commit_text(inserted);
-        }
+            range.clone()
+        };
+        let new = target.start..target.end - range.len() + inserted.len();
+        let entered = text[new.clone()].to_owned();
         self.text = text;
         self.selection = selection;
-        if client.selection() != selection {
-            client.set_selection(selection);
+        if composing {
+            self.composition = Some(new.clone());
         }
-        client.end_batch();
+
+        let (generation, revision) = reports.version();
+        let same_text = self.version.1 == revision;
+        // The browser did not see the last changes. Offsets mean nothing in the document, but
+        // what is entered at the caret still can be.
+        if self.version.0 != generation || (!same_text && target != current) {
+            tracing::debug!("dropping an edit of a document that has changed");
+            reports.out_of_step.set(true);
+            self.outdated = true;
+            return;
+        }
+        let secret = self.traits.is_secret();
+        self.marked = composing && !new.is_empty();
+        let composition = self.marked.then(|| new.clone());
+        reports.edit(client, |client| {
+            if same_text && !secret {
+                client.edit(target, &entered, selection, composition)
+            } else if composing {
+                let offset = |offset: usize| offset.clamp(new.start, new.end) - new.start;
+                let cursor = offset(selection.anchor)..offset(selection.focus);
+                client.set_composing_text(&entered, Some(cursor))
+            } else {
+                client.commit_text(&entered)
+            }
+        });
+        if same_text {
+            self.version = reports.version();
+        }
+        self.outdated |= !same_text || (secret && !composing) || reports.out_of_step.get();
     }
 }
 
@@ -823,21 +1011,8 @@ fn enter_listener(
     )
 }
 
-/// Make the next composed or committed text replace `range`.
-fn set_replacement_range(client: &mut dyn TextInputClient, range: Range<usize>) {
-    if client.replacement_range() == range {
-        return;
-    }
-    if range.is_empty() {
-        client.set_composition(None);
-        client.set_selection(Selection::caret(range.start));
-    } else {
-        client.set_composition(Some(range));
-    }
-}
-
 fn set_traits(element: &HtmlElement, traits: &TextInputTraits, keyboard_hidden: bool) {
-    let secret = matches!(traits.purpose, Purpose::Password | Purpose::Pin);
+    let secret = traits.is_secret();
     let input_mode = match traits.purpose {
         _ if keyboard_hidden => "none",
         Purpose::Pin => "numeric",
@@ -1006,6 +1181,7 @@ extern "C" {
 
 #[cfg(test)]
 mod tests {
+    use windo_core::text_input::UpdateSink;
     use windo_core::text_input::text_input_client::SimpleDocument;
 
     use super::*;
@@ -1036,30 +1212,138 @@ mod tests {
         assert_eq!(to_utf8(text, 100), 7);
     }
 
+    /// A document and the browser's copy of it, as they are after [`TextInput::sync`].
+    fn setup(text: &str, caret: usize, purpose: Purpose) -> (SimpleDocument, Session, Rc<Reports>) {
+        // `UpdateSink` wants a function that can be sent to other threads.
+        struct Local(Rc<Reports>);
+        unsafe impl Send for Local {}
+        unsafe impl Sync for Local {}
+        impl Local {
+            fn push(&self, update: TextInputUpdate) {
+                self.0.pending.borrow_mut().push(update);
+            }
+        }
+
+        let reports = Rc::new(Reports::new());
+        let mut client = SimpleDocument::new(text);
+        client.traits.purpose = purpose;
+        client.set_selection(Selection::caret(caret));
+        let sink = Local(reports.clone());
+        client.set_update_sink(UpdateSink::new(move |update| sink.push(update)));
+        let mut session = Session { traits: client.traits(), ..Session::default() };
+        sync(&client, &mut session, &reports);
+        (client, session, reports)
+    }
+
+    fn sync(client: &SimpleDocument, session: &mut Session, reports: &Reports) {
+        session.outdated = true;
+        let updates = reports.pending.borrow_mut().take();
+        let selection = session.copied_selection(client);
+        session.text = session.copied_text(client, &updates).unwrap();
+        session.selection = selection;
+        session.outdated = false;
+        session.version = reports.version();
+        reports.out_of_step.set(false);
+    }
+
+    fn must_restart(client: &SimpleDocument, session: &Session, reports: &Reports) -> bool {
+        session.must_restart(client, reports, &reports.pending.borrow())
+    }
+
     #[test]
     fn composition_is_marked_and_finished() {
-        let mut client = SimpleDocument::new("ab");
-        client.set_selection(Selection::caret(1));
-        let mut session = Session {
-            text: "ab".into(),
-            selection: Selection::caret(1),
-            composition: Some(1..1),
-            marked: false,
-            keyboard_hidden: false,
-            edit_context: None,
-            _listeners: Vec::new(),
-        };
-        session.apply(&mut client, "aにb".into(), Selection::caret(4));
+        let (mut client, mut session, reports) = setup("ab", 1, Purpose::Normal);
+        session.start_composition("");
+        session.apply(&mut client, &reports, "aにb".into(), Selection::caret(4));
         assert_eq!(client.composition(), Some(1..4));
-        session.apply(&mut client, "aにほb".into(), Selection::caret(7));
+        session.apply(&mut client, &reports, "aにほb".into(), Selection::caret(7));
         assert_eq!(client.composition(), Some(1..7));
         assert_eq!(client.selection(), Selection::caret(7));
-        session.apply(&mut client, "a日本b".into(), Selection::caret(7));
-        session.end_composition(&mut client);
-        assert_eq!(client.text(0..client.len()), "a日本b");
+        assert!(!must_restart(&client, &session, &reports));
+        session.apply(&mut client, &reports, "a日本b".into(), Selection::caret(7));
+        session.end_composition(&mut client, &reports);
+        assert_eq!(client.as_str(), "a日本b");
         assert_eq!(client.composition(), None);
-        session.apply(&mut client, "a日b".into(), Selection::caret(4));
-        assert_eq!(client.text(0..client.len()), "a日b");
+        session.apply(&mut client, &reports, "a日b".into(), Selection::caret(4));
+        assert_eq!(client.as_str(), "a日b");
         assert_eq!(client.selection(), Selection::caret(4));
+        // All of it was done as the browser did it.
+        assert!(reports.pending.borrow().is_empty() && !reports.out_of_step.get());
+    }
+
+    #[test]
+    fn refused_edits_restart_the_input_method() {
+        let (mut client, mut session, reports) = setup("ab", 1, Purpose::Normal);
+        session.start_composition("");
+        session.apply(&mut client, &reports, "aにb".into(), Selection::caret(4));
+        client.traits.read_only = true;
+        session.apply(&mut client, &reports, "aにほb".into(), Selection::caret(7));
+        assert_eq!(client.as_str(), "aにb");
+        assert!(reports.out_of_step.get() && must_restart(&client, &session, &reports));
+
+        let (mut client, mut session, reports) = setup("ab", 1, Purpose::Normal);
+        client.traits.read_only = true;
+        session.apply(&mut client, &reports, "axb".into(), Selection::caret(2));
+        // The copy has to lose the text again.
+        assert!(session.outdated && !must_restart(&client, &session, &reports));
+    }
+
+    #[test]
+    fn changes_by_the_application_end_a_composition() {
+        let changes: [fn(&mut SimpleDocument); 3] = [
+            |client| _ = client.replace(0..0, "x"),
+            |client| _ = client.finish_composition(),
+            |client| client.set_selection(Selection::caret(0)),
+        ];
+        for change in changes {
+            let (mut client, mut session, reports) = setup("ab", 1, Purpose::Normal);
+            session.start_composition("");
+            session.apply(&mut client, &reports, "aにb".into(), Selection::caret(4));
+            assert!(!must_restart(&client, &session, &reports));
+            change(&mut client);
+            assert!(must_restart(&client, &session, &reports));
+        }
+    }
+
+    #[test]
+    fn edits_of_a_document_that_has_changed() {
+        let (mut client, mut session, reports) = setup("ab", 1, Purpose::Normal);
+        client.replace(0..0, "xyz");
+        // At the caret, wherever that is now.
+        session.apply(&mut client, &reports, "a1b".into(), Selection::caret(2));
+        assert_eq!(client.as_str(), "xyza1b");
+        // Elsewhere.
+        session.apply(&mut client, &reports, "a1".into(), Selection::caret(2));
+        assert_eq!(client.as_str(), "xyza1b");
+        assert!(reports.out_of_step.get());
+
+        sync(&client, &mut session, &reports);
+        reports.pending.borrow_mut().push(TextInputUpdate::Reset);
+        session.apply(&mut client, &reports, "xyza12b".into(), Selection::caret(6));
+        assert_eq!(client.as_str(), "xyza1b");
+        assert!(reports.out_of_step.get());
+    }
+
+    #[test]
+    fn secrets_are_not_copied() {
+        let (mut client, mut session, reports) = setup("pass", 2, Purpose::Password);
+        assert_eq!(session.text, "");
+        session.apply(&mut client, &reports, "x".into(), Selection::caret(1));
+        assert_eq!(client.as_str(), "paxss");
+        assert!(session.outdated);
+        sync(&client, &mut session, &reports);
+        assert_eq!((session.text.as_str(), session.selection), ("", Selection::caret(0)));
+
+        client.set_selection(Selection::new(1, 3));
+        sync(&client, &mut session, &reports);
+        session.start_composition("");
+        session.apply(&mut client, &reports, "に".into(), Selection::caret(3));
+        session.apply(&mut client, &reports, "にほ".into(), Selection::caret(3));
+        assert_eq!((client.as_str(), client.composition()), ("pにほss", Some(1..7)));
+        assert_eq!(client.selection(), Selection::caret(4));
+        assert!(!must_restart(&client, &session, &reports));
+        session.end_composition(&mut client, &reports);
+        sync(&client, &mut session, &reports);
+        assert_eq!((client.as_str(), session.text.as_str()), ("pにほss", ""));
     }
 }

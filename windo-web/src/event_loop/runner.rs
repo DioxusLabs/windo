@@ -15,7 +15,6 @@ use windo_core::event::{
     DeviceEvent, DeviceId, ElementState, RawKeyEvent, StartCause, WindowEvent,
 };
 use windo_core::event_loop::{ControlFlow, DeviceEvents};
-use windo_core::text_input::TextInputClient;
 use windo_core::window::WindowId;
 
 use super::proxy::EventLoopProxy;
@@ -137,6 +136,11 @@ impl Runner {
         match event {
             Event::NewEvents(cause) => self.app.new_events(&self.event_loop, cause),
             Event::WindowEvent { window_id, event } => {
+                if let WindowEvent::Focused(_) = event
+                    && let Some(canvas) = runner.canvas(window_id)
+                {
+                    canvas.text_input.focus_changed(&mut *self.app, window_id);
+                }
                 self.app.window_event(&self.event_loop, window_id, event)
             },
             Event::ScaleChange { canvas, size, scale } => {
@@ -704,22 +708,24 @@ impl Shared {
             .filter_map(|(id, canvas, _)| Some((*id, canvas.upgrade()?)))
             .collect();
         for (id, canvas) in canvases {
-            canvas.text_input.poll(runner.app.text_input(id), canvas.has_focus.get());
+            canvas.text_input.poll(&mut *runner.app, id, canvas.has_focus.get());
         }
     }
 
-    /// Run `callback` on the window's text input document.
-    ///
-    /// Returns `None` if the window has no document, or if the handler is in use.
-    pub(crate) fn with_text_input<R>(
-        &self,
-        id: WindowId,
-        callback: impl FnOnce(&mut dyn TextInputClient) -> R,
-    ) -> Option<R> {
-        match *self.0.runner.try_borrow_mut().ok()? {
-            RunnerEnum::Running(ref mut runner) => runner.app.text_input(id).map(callback),
-            _ => None,
+    fn canvas(&self, id: WindowId) -> Option<Rc<backend::Canvas>> {
+        let canvases = self.0.all_canvases.borrow();
+        canvases.iter().find(|(canvas, ..)| *canvas == id)?.1.upgrade()
+    }
+
+    /// Run `callback` on the handler, unless it is in use.
+    pub(crate) fn try_with_app(&self, callback: impl FnOnce(&mut dyn ApplicationHandler)) -> bool {
+        let Ok(mut runner) = self.0.runner.try_borrow_mut() else {
+            return false;
+        };
+        if let RunnerEnum::Running(runner) = &mut *runner {
+            callback(&mut *runner.app);
         }
+        true
     }
 
     // Apply the new ControlFlow that has been selected by the user

@@ -81,8 +81,6 @@ impl ActiveEventLoop {
             if internal {
                 return;
             }
-            // The handler is in use if the application itself moved the focus away.
-            runner.with_text_input(window_id, |client| text_input.finish_composition(client));
             text_input.forget_keys();
             has_focus.set(false);
 
@@ -131,13 +129,11 @@ impl ActiveEventLoop {
             if text_input.is_restarting() {
                 return;
             }
-            let handled =
-                runner.with_text_input(window_id, |client| text_input.handle(client, event));
-            if handled.is_none() {
-                tracing::warn!("the browser edited the text while the document was unavailable");
-                return;
+            // The browser also edits the text if the application moves the focus away.
+            text_input.queue(event);
+            if runner.try_with_app(|app| text_input.handle_queued(app, window_id)) {
+                runner.send_events([]);
             }
-            runner.send_events([]);
         });
 
         // It is possible that at this point the canvas has
