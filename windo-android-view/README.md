@@ -38,8 +38,44 @@ project:
 dx serve --android -p windo-android-view-demo
 ```
 
+## Text input
+
+While the application's `ApplicationHandler::text_input()` has a document for the window, the
+soft keyboard is shown and the input method reads and edits that document through an
+`InputConnection`: composing text, corrections and suggestions, deleting around the caret and
+moving it. Changes reported with `Window::text_input_changed()` reach the input method as
+`updateSelection` and `restartInput`. For as long as there is a document,
+`Window::request_ime_update()` is ignored.
+
+- An input connection is for one document. What still arrives on it after `TextInputUpdate::Reset`
+  is dropped, as are batch edits that it had not ended.
+- The document is not told of the input method's batch edits (`beginBatchEdit`): each edit has its
+  own `begin_batch()` and `end_batch()`. The input method hears of the result after its batch.
+- The input method gets no text from a password or PIN field.
+- If the document refuses or alters an edit, the input method is restarted.
+
+The soft keyboard is shown when a document gets focus and hidden when none has it any more. In
+between it is the application's: `Window::hide_keyboard()` hides it while the document keeps focus
+(hardware keys and the input connection keep working) and `Window::show_keyboard()` shows it again,
+for example when the user taps the field after dismissing the keyboard with the back button.
+`WindowEvent::KeyboardVisibilityChanged` reports when the keyboard appears, goes away or changes
+size, with the part of the view that it covers, in physical pixels. Android only reports this for a
+window with `android:windowSoftInputMode="adjustResize"`; for the covered part to be reported, not
+resized away, the activity also has to call `getWindow().setDecorFitsSystemWindows(false)`, as the
+demo's does.
+
+An application without a document gets key events from the soft keyboard as before.
+
+`text-field-demo` is a Parley text field to try this with. It is a separate library for the same
+demo application. To build that one, from `windo-android-view-demo`:
+
+```sh
+./gradlew installDebug -PtextField
+```
+
 ## Limitations
 
-- Text input is limited to showing and hiding the soft keyboard, and key events.
+- No extracted text (`getExtractedText`), cursor anchor updates (`requestCursorUpdates`),
+  `commitCompletion`, `commitCorrection` or `commitContent`.
 - Touch input only: no mouse, stylus, or pointer history and event times.
 - One window per view; no accessibility or clipboard integration.

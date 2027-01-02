@@ -37,9 +37,13 @@ android {
     namespace = "dev.dioxus.windo.demo"
 }
 
+// `-PtextField` builds the text field demo instead, which is a separate library.
+def textField = project.hasProperty('textField')
+
 cargo {
-    module = '..'
-    targetDirectory = '../../target'
+    module = textField ? '../../windo-android-view/text-field-demo' : '..'
+    targetDirectory = textField ? "${module}/target" : '../../target'
+    profile = textField ? 'release' : 'debug'
     libname = 'main'
     // Set `rust.targets` in `local.properties` to build for other or fewer targets.
     targets = ['arm64', 'x86_64']

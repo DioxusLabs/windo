@@ -313,6 +313,9 @@ jobs:
             exit 1
           fi
         done
+    - name: Lint the text field demo with clippy
+      working-directory: windo-android-view/text-field-demo
+      run: cargo ndk -t x86_64 clippy --all-targets -- -Dwarnings
     - uses: actions/setup-java@v4
       with:
         distribution: temurin

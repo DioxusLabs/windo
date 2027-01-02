@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
@@ -9,8 +10,8 @@ use android_view::jni::Env;
 use android_view::jni::sys::{jint, jlong};
 use android_view::ndk::event::{Axis, KeyAction, Keycode, MotionAction, ToolType};
 use android_view::{
-    CallbackCtx, Configuration, Context, KeyCharacterMap, KeyEvent, MotionEvent, Rect, RustView,
-    SurfaceHolder, ViewPeer, register_view_peer,
+    CallbackCtx, Configuration, Context, EditorInfo, InputConnection, InsetsType, KeyCharacterMap,
+    KeyEvent, MotionEvent, Rect, RustView, SurfaceHolder, View, ViewPeer, register_view_peer,
 };
 use dpi::{PhysicalPosition, PhysicalSize};
 use windo_core::application::ApplicationHandler;
@@ -25,10 +26,12 @@ use windo_core::event_loop::{
     OwnedDisplayHandle as CoreOwnedDisplayHandle,
 };
 use windo_core::monitor::MonitorHandle as CoreMonitorHandle;
-use windo_core::window::{self, Theme, Window as CoreWindow, WindowAttributes};
+use windo_core::text_input::text_input_client::Edit;
+use windo_core::window::{self, KeyboardState, Theme, Window as CoreWindow, WindowAttributes};
 
 use crate::keycodes::{self, KeyMapChar};
-use crate::window::{Requests, Shared, Window};
+use crate::text_input::{self, Change, Connection, TextInput};
+use crate::window::{Shared, Window};
 
 /// `View.VISIBLE`
 const VISIBLE: jint = 0;
@@ -44,6 +47,30 @@ const UI_MODE_NIGHT_NO: jint = 0x10;
 const UI_MODE_NIGHT_YES: jint = 0x20;
 
 type AppSlot = Rc<RefCell<Option<Box<dyn ApplicationHandler>>>>;
+
+/// The on-screen keyboard and the part of the view that it covers. The view's surface has the
+/// bounds of the view, so this is in surface coordinates.
+fn keyboard_state<'local>(
+    env: &mut Env<'local>,
+    view: &View<'local>,
+    size: PhysicalSize<u32>,
+) -> Option<KeyboardState> {
+    // `None` while the view is detached.
+    let ime = view.window_insets(env, InsetsType::IME)?;
+    let visible = view.window_insets_visible(env, InsetsType::IME);
+    let (x, y) = view.location_in_window(env);
+    let (root_width, root_height) = view.root_view_size(env);
+    let (width, height) = (size.width as jint, size.height as jint);
+    // The input method's window is docked to the bottom of the window.
+    let x0 = (ime.left - x).max(0);
+    let x1 = (root_width - ime.right - x).min(width);
+    let y0 = (root_height - ime.bottom - y).max(0);
+    let y1 = (root_height - y).min(height);
+    let occluded = (ime.bottom > 0 && x0 < x1 && y0 < y1).then(|| {
+        (PhysicalPosition::new(x0, y0).cast(), PhysicalSize::new(x1 - x0, y1 - y0).cast())
+    });
+    Some(KeyboardState::new(visible, occluded))
+}
 
 fn scale_factor<'local>(env: &mut Env<'local>, context: &Context<'local>) -> f64 {
     let resources = context.get_resources(env).unwrap();
@@ -64,6 +91,25 @@ fn initial_theme<'local>(env: &mut Env<'local>, context: &Context<'local>) -> Op
     let resources = context.get_resources(env).unwrap();
     let config = resources.get_configuration(env).unwrap();
     theme(env, &config)
+}
+
+fn is_modifier(keycode: Keycode) -> bool {
+    matches!(
+        keycode,
+        Keycode::ShiftLeft
+            | Keycode::ShiftRight
+            | Keycode::CtrlLeft
+            | Keycode::CtrlRight
+            | Keycode::AltLeft
+            | Keycode::AltRight
+            | Keycode::MetaLeft
+            | Keycode::MetaRight
+            | Keycode::CapsLock
+            | Keycode::NumLock
+            | Keycode::ScrollLock
+            | Keycode::Function
+            | Keycode::Sym
+    )
 }
 
 fn show_soft_input<'local>(env: &mut Env<'local>, view: &RustView<'local>) {
@@ -385,10 +431,19 @@ struct Peer {
     primary_pointer: Option<FingerId>,
     combining_accent: Option<char>,
     ignore_volume_keys: bool,
+    text_input: TextInput,
+    /// Show the soft keyboard again on the next wake-up, if the document that has focus is still
+    /// that of this generation.
+    show_soft_input_on_wake_up: Option<u64>,
+    /// The on-screen keyboard, as Android last described it.
+    keyboard: KeyboardState,
+    /// What the application was last told with `WindowEvent::KeyboardVisibilityChanged`.
+    keyboard_reported: KeyboardState,
 }
 
 impl Peer {
     fn new(active: ActiveEventLoop, app: AppSlot) -> Self {
+        let text_input_shared = active.shared.clone();
         Self {
             active,
             app,
@@ -405,6 +460,10 @@ impl Peer {
             primary_pointer: None,
             combining_accent: None,
             ignore_volume_keys: true,
+            text_input: TextInput::new(text_input_shared),
+            show_soft_input_on_wake_up: None,
+            keyboard: KeyboardState::default(),
+            keyboard_reported: KeyboardState::default(),
         }
     }
 
@@ -454,6 +513,15 @@ impl Peer {
 
         f(self, ctx, &mut *app);
 
+        if self.keyboard != self.keyboard_reported {
+            self.keyboard_reported = self.keyboard;
+            app.window_event(
+                &self.active,
+                self.active.shared.id,
+                event::WindowEvent::KeyboardVisibilityChanged(self.keyboard),
+            );
+        }
+
         if self.active.shared.proxy_wake_up.swap(false, Ordering::AcqRel) {
             app.proxy_wake_up(&self.active);
         }
@@ -461,16 +529,46 @@ impl Peer {
         app.about_to_wait(&self.active);
 
         if self.active.exiting() {
+            self.text_input.stop().apply(ctx);
+            self.active.shared.state.lock().unwrap().requests.keyboard = None;
             if self.has_surface {
                 app.destroy_surfaces(&self.active);
             }
             drop(app);
             self.exited = true;
         } else {
+            let focused = self.view_focused && self.window_focused;
+            let mut change = self.text_input.poll(&mut *app, focused);
+            self.keyboard_requests(&mut change);
+            if change.shows() {
+                // The request is ignored if the window is only just being focused, before the
+                // input method is serving the view, so it is repeated after this callback.
+                self.show_soft_input_on_wake_up = Some(self.text_input.generation());
+                self.active.shared.view.wake_up();
+            }
+            change.apply(ctx);
             *self.app.borrow_mut() = Some(app);
         }
 
         self.finish_iteration(ctx);
+    }
+
+    /// Takes what the application asked of the on-screen keyboard through
+    /// `Window::show_keyboard` and `hide_keyboard`.
+    ///
+    /// The `InputMethodManager` calls are made once the peer has been released, so the input
+    /// method is free to call back into the view and the application.
+    fn keyboard_requests(&mut self, change: &mut Change) {
+        let request = self.active.shared.state.lock().unwrap().requests.keyboard.take();
+        match request {
+            Some(true) if self.text_input.is_active() => change.show(),
+            // The document stays, and with it the input connection.
+            Some(false) => {
+                self.show_soft_input_on_wake_up = None;
+                change.hide();
+            },
+            _ => {},
+        }
     }
 
     /// Executes the requests made through `Window` and arms the callbacks that will start the
@@ -479,9 +577,14 @@ impl Peer {
         let requests = {
             let mut state = self.active.shared.state.lock().unwrap();
             state.dispatching = false;
-            std::mem::take(&mut state.requests)
+            // What `Window` was asked since this iteration looked is left for the next one.
+            if state.requests.keyboard.is_some() || !state.text_input.pending.is_empty() {
+                self.active.shared.view.wake_up();
+            }
+            let requests = &mut state.requests;
+            (std::mem::take(&mut requests.redraw), requests.soft_input.take())
         };
-        let Requests { redraw, soft_input } = requests;
+        let (redraw, soft_input) = requests;
         self.pending_redraw |= redraw;
         match soft_input {
             // These call back into the view synchronously (`onCreateInputConnection`), so they
@@ -543,6 +646,7 @@ impl Peer {
             state.has_focus = has_focus;
             drop(state);
             if changed {
+                this.text_input.focus_changed(app);
                 app.window_event(
                     &this.active,
                     this.active.shared.id,
@@ -592,6 +696,7 @@ impl Peer {
         ctx: &mut CallbackCtx<'_, 'local>,
         keycode: Keycode,
         key: &KeyEvent<'local>,
+        from_input_connection: bool,
     ) -> bool {
         // Leave the volume keys to the system, as `windo-android` does by default.
         if self.ignore_volume_keys
@@ -628,7 +733,17 @@ impl Peer {
             is_synthetic: false,
         };
 
+        let ends_composition = state == event::ElementState::Pressed && !is_modifier(keycode);
         self.iteration(ctx, |this, _ctx, app| {
+            if from_input_connection && !this.text_input.is_connected() {
+                tracing::debug!("dropping a key for a document that lost focus");
+                return;
+            }
+            // The input method saw the key first and left it to the application, which would
+            // otherwise take it for one that belongs to the composition.
+            if ends_composition {
+                this.text_input.edit(app, |c| c.finish_composing_text());
+            }
             app.window_event(&this.active, this.active.shared.id, event);
         });
         true
@@ -682,7 +797,7 @@ impl ViewPeer for Peer {
         key_code: Keycode,
         event: &KeyEvent<'local>,
     ) -> bool {
-        self.on_key_event(ctx, key_code, event)
+        self.on_key_event(ctx, key_code, event, false)
     }
 
     fn on_key_up<'local>(
@@ -691,7 +806,7 @@ impl ViewPeer for Peer {
         key_code: Keycode,
         event: &KeyEvent<'local>,
     ) -> bool {
-        self.on_key_event(ctx, key_code, event)
+        self.on_key_event(ctx, key_code, event, false)
     }
 
     fn on_touch_event<'local>(
@@ -897,6 +1012,10 @@ impl ViewPeer for Peer {
         height: jint,
     ) {
         let surface_size = PhysicalSize::new(width as u32, height as u32);
+        // The part of the view under the keyboard changes with the view's bounds.
+        if let Some(keyboard) = keyboard_state(ctx.env, ctx.view.as_view(), surface_size) {
+            self.keyboard = keyboard;
+        }
         let context = ctx.view.as_view().get_context(ctx.env).unwrap();
         let scale_factor = scale_factor(ctx.env, &context);
         self.iteration(ctx, |this, ctx, app| {
@@ -944,5 +1063,215 @@ impl ViewPeer for Peer {
     /// Runs for `EventLoopProxy::wake_up`, and for `Window` requests made outside of a callback.
     fn wake_up(&mut self, ctx: &mut CallbackCtx) {
         self.iteration(ctx, |_, _, _| {});
+        let show = self.show_soft_input_on_wake_up.take();
+        if show == Some(self.text_input.generation()) && self.text_input.is_active() {
+            let mut change = Change::default();
+            change.show();
+            change.apply(ctx);
+        }
+    }
+
+    fn on_apply_window_insets(&mut self, ctx: &mut CallbackCtx<'_, '_>) {
+        let size = self.active.shared.state.lock().unwrap().surface_size;
+        if let Some(keyboard) = keyboard_state(ctx.env, ctx.view.as_view(), size) {
+            self.keyboard = keyboard;
+        }
+        if self.keyboard != self.keyboard_reported {
+            self.iteration(ctx, |_, _, _| {});
+        }
+    }
+
+    fn as_input_connection(&mut self) -> Option<&mut dyn InputConnection> {
+        // Without an input connection the soft keyboard can still be shown, and delivers key
+        // events.
+        let mut app = self.app.try_borrow_mut().ok()?;
+        self.text_input.with_client(&mut **app.as_mut()?, |_| ())?;
+        drop(app);
+        Some(self)
+    }
+}
+
+impl Peer {
+    /// Reads from the document that the input connection is for, outside of an iteration.
+    fn read<R>(&mut self, f: impl FnOnce(&mut Connection<'_>) -> R) -> Option<R> {
+        if !self.text_input.is_connected() {
+            return None;
+        }
+        let mut app = self.app.try_borrow_mut().ok()?;
+        self.text_input.with_client(&mut **app.as_mut()?, f)
+    }
+
+    /// Lets the input method work on the document that the input connection is for. This is an
+    /// iteration, so that the application gets to react to it in `about_to_wait`, and the resulting
+    /// selection is reported.
+    fn with_connected(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        f: impl FnOnce(&mut TextInput, &mut dyn ApplicationHandler) -> bool,
+    ) -> bool {
+        let mut result = false;
+        self.iteration(ctx, |this, _ctx, app| {
+            if this.text_input.is_connected() {
+                result = f(&mut this.text_input, app);
+            } else {
+                tracing::debug!("dropping an edit of a document that lost focus");
+            }
+        });
+        result
+    }
+
+    fn edit(&mut self, ctx: &mut CallbackCtx, f: impl FnOnce(&mut Connection<'_>) -> Edit) -> bool {
+        self.with_connected(ctx, |text_input, app| text_input.edit(app, f))
+    }
+}
+
+impl InputConnection for Peer {
+    fn on_create_input_connection<'local>(
+        &mut self,
+        ctx: &mut CallbackCtx<'_, 'local>,
+        out_attrs: &EditorInfo<'local>,
+    ) {
+        tracing::debug!("onCreateInputConnection()");
+        if let Some(app) = self.app.borrow_mut().as_mut() {
+            self.text_input.connection_created(&mut **app, ctx.env, out_attrs);
+        }
+    }
+
+    fn text_before_cursor<'slf>(
+        &'slf mut self,
+        _ctx: &mut CallbackCtx,
+        n: jint,
+    ) -> Option<Cow<'slf, str>> {
+        tracing::debug!("getTextBeforeCursor({n})");
+        text_input::owned(self.read(|c| c.text_before_cursor(n)))
+    }
+
+    fn text_after_cursor<'slf>(
+        &'slf mut self,
+        _ctx: &mut CallbackCtx,
+        n: jint,
+    ) -> Option<Cow<'slf, str>> {
+        tracing::debug!("getTextAfterCursor({n})");
+        text_input::owned(self.read(|c| c.text_after_cursor(n)))
+    }
+
+    fn selected_text<'slf>(&'slf mut self, _ctx: &mut CallbackCtx) -> Option<Cow<'slf, str>> {
+        tracing::debug!("getSelectedText()");
+        text_input::owned(self.read(|c| c.selected_text()).flatten())
+    }
+
+    fn cursor_caps_mode(&mut self, ctx: &mut CallbackCtx, req_modes: u32) -> u32 {
+        tracing::debug!("getCursorCapsMode({req_modes:#x})");
+        let env = &mut *ctx.env;
+        self.read(|c| c.cursor_caps_mode(env, req_modes)).unwrap_or(0)
+    }
+
+    fn delete_surrounding_text(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        before_length: jint,
+        after_length: jint,
+    ) -> bool {
+        tracing::debug!("deleteSurroundingText({before_length}, {after_length})");
+        self.edit(ctx, |c| c.delete_surrounding_text(before_length, after_length))
+    }
+
+    fn delete_surrounding_text_in_code_points(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        before_length: jint,
+        after_length: jint,
+    ) -> bool {
+        tracing::debug!("deleteSurroundingTextInCodePoints({before_length}, {after_length})");
+        self.edit(ctx, |c| c.delete_surrounding_text_in_code_points(before_length, after_length))
+    }
+
+    fn set_composing_text(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        text: &str,
+        new_cursor_position: jint,
+    ) -> bool {
+        tracing::debug!("setComposingText({} bytes, {new_cursor_position})", text.len());
+        self.edit(ctx, |c| c.set_composing_text(text, new_cursor_position))
+    }
+
+    fn set_composing_region(&mut self, ctx: &mut CallbackCtx, start: jint, end: jint) -> bool {
+        tracing::debug!("setComposingRegion({start}, {end})");
+        self.edit(ctx, |c| c.set_composing_region(start, end))
+    }
+
+    fn finish_composing_text(&mut self, ctx: &mut CallbackCtx) -> bool {
+        tracing::debug!("finishComposingText()");
+        self.edit(ctx, |c| c.finish_composing_text())
+    }
+
+    fn commit_text(
+        &mut self,
+        ctx: &mut CallbackCtx,
+        text: &str,
+        new_cursor_position: jint,
+    ) -> bool {
+        tracing::debug!("commitText({} bytes, {new_cursor_position})", text.len());
+        self.edit(ctx, |c| c.commit_text(text, new_cursor_position))
+    }
+
+    fn set_selection(&mut self, ctx: &mut CallbackCtx, start: jint, end: jint) -> bool {
+        tracing::debug!("setSelection({start}, {end})");
+        self.with_connected(ctx, |text_input, app| text_input.select(app, start, end))
+    }
+
+    fn perform_editor_action(&mut self, ctx: &mut CallbackCtx, editor_action: jint) -> bool {
+        tracing::debug!("performEditorAction({editor_action})");
+        self.with_connected(ctx, |text_input, app| {
+            text_input.perform(app, |c| c.perform_editor_action(editor_action))
+        })
+    }
+
+    fn perform_context_menu_action(&mut self, ctx: &mut CallbackCtx, id: jint) -> bool {
+        tracing::debug!("performContextMenuAction({id:#x})");
+        self.with_connected(ctx, |text_input, app| {
+            text_input.perform(app, |c| c.perform_context_menu_action(id))
+        })
+    }
+
+    fn begin_batch_edit(&mut self, _ctx: &mut CallbackCtx) -> bool {
+        tracing::debug!("beginBatchEdit()");
+        let connected = self.text_input.is_connected();
+        if connected {
+            self.text_input.begin_batch();
+        }
+        connected
+    }
+
+    fn end_batch_edit(&mut self, ctx: &mut CallbackCtx) -> bool {
+        tracing::debug!("endBatchEdit()");
+        self.with_connected(ctx, |text_input, _| text_input.end_batch())
+    }
+
+    fn send_key_event<'local>(
+        &mut self,
+        ctx: &mut CallbackCtx<'_, 'local>,
+        event: &KeyEvent<'local>,
+    ) -> bool {
+        tracing::debug!("sendKeyEvent()");
+        let key_code = event.key_code(ctx.env);
+        self.on_key_event(ctx, key_code, event, true)
+    }
+
+    fn request_cursor_updates(
+        &mut self,
+        _ctx: &mut CallbackCtx,
+        _cursor_update_mode: jint,
+    ) -> bool {
+        tracing::debug!("requestCursorUpdates({_cursor_update_mode})");
+        false
+    }
+
+    fn close_connection(&mut self, ctx: &mut CallbackCtx) {
+        tracing::debug!("closeConnection()");
+        if self.text_input.connection_closed() && self.text_input.is_active() {
+            self.edit(ctx, |c| c.finish_composing_text());
+        }
     }
 }

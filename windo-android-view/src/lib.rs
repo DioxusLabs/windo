@@ -68,6 +68,7 @@
 mod entry;
 mod event_loop;
 mod keycodes;
+mod text_input;
 mod window;
 
 pub use android_view;

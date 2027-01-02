@@ -7,11 +7,14 @@ use dpi::{PhysicalInsets, PhysicalPosition, PhysicalSize, Position, Size};
 use windo_core::cursor::Cursor;
 use windo_core::error::{NotSupportedError, RequestError};
 use windo_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
+use windo_core::text_input::TextInputUpdate;
 use windo_core::window::{
     self, CursorGrabMode, ImeCapabilities, ImePurpose, ImeRequest, ImeRequestError,
     ResizeDirection, SafeAreaRegions, Theme, Window as CoreWindow, WindowButtons, WindowId,
     WindowLevel,
 };
+
+use crate::text_input::Reports;
 
 /// Allocates the ID of a view's window: unique in the process and never reused, as one process
 /// can host several views, each with its own event loop.
@@ -40,6 +43,9 @@ pub(crate) struct State {
     pub(crate) theme: Option<Theme>,
     pub(crate) has_focus: bool,
     pub(crate) ime_capabilities: Option<ImeCapabilities>,
+    /// The application has a text input document, which the input method works on.
+    pub(crate) text_input_active: bool,
+    pub(crate) text_input: Reports,
     pub(crate) requests: Requests,
     /// Whether the peer is currently inside a view callback. If so, it drains `requests` when the
     /// callback finishes, and no explicit wake-up is needed.
@@ -58,6 +64,18 @@ pub(crate) struct Requests {
     pub(crate) redraw: bool,
     /// `Some(true)`: show the soft keyboard. `Some(false)`: hide it.
     pub(crate) soft_input: Option<bool>,
+    /// The last of `Window::show_keyboard` (`true`) and `hide_keyboard` (`false`).
+    pub(crate) keyboard: Option<bool>,
+}
+
+impl State {
+    pub(crate) fn text_input_changed(&mut self, update: TextInputUpdate) {
+        if update == TextInputUpdate::Reset {
+            // What was asked of the keyboard before was for the other document.
+            self.requests.keyboard = None;
+        }
+        self.text_input.push(update);
+    }
 }
 
 impl Shared {
@@ -72,6 +90,8 @@ impl Shared {
                 theme,
                 has_focus: false,
                 ime_capabilities: None,
+                text_input_active: false,
+                text_input: Reports::new(),
                 requests: Requests::default(),
                 dispatching: false,
             }),
@@ -80,9 +100,9 @@ impl Shared {
     }
 
     /// Queues a request for the peer, waking the UI thread up if necessary.
-    pub(crate) fn request(&self, f: impl FnOnce(&mut Requests)) {
+    pub(crate) fn request(&self, f: impl FnOnce(&mut State)) {
         let mut state = self.state.lock().unwrap();
-        f(&mut state.requests);
+        f(&mut state);
         let dispatching = state.dispatching;
         drop(state);
         if !dispatching {
@@ -152,7 +172,7 @@ impl CoreWindow for Window {
     }
 
     fn request_redraw(&self) {
-        self.shared.request(|requests| requests.redraw = true);
+        self.shared.request(|state| state.requests.redraw = true);
     }
 
     fn pre_present_notify(&self) {}
@@ -249,9 +269,13 @@ impl CoreWindow for Window {
     fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
     // Like `windo-android`, this only shows and hides the soft keyboard, and text arrives as key
-    // events.
+    // events. Text input through the input method is `ApplicationHandler::text_input()`.
     fn request_ime_update(&self, request: ImeRequest) -> Result<(), ImeRequestError> {
         let mut state = self.shared.state.lock().unwrap();
+        // The input method's state is that of the application's text input document.
+        if state.text_input_active {
+            return Ok(());
+        }
         let soft_input = match request {
             ImeRequest::Enable(enable) => {
                 let (capabilities, _) = enable.into_raw();
@@ -274,12 +298,26 @@ impl CoreWindow for Window {
             _ => return Err(ImeRequestError::NotSupported),
         };
         drop(state);
-        self.shared.request(|requests| requests.soft_input = Some(soft_input));
+        self.shared.request(|state| state.requests.soft_input = Some(soft_input));
         Ok(())
     }
 
     fn ime_capabilities(&self) -> Option<ImeCapabilities> {
         self.shared.state.lock().unwrap().ime_capabilities
+    }
+
+    // These only queue what they are asked, like every other request of the window. The peer acts
+    // on it after the handler callback that is running.
+    fn show_keyboard(&self) {
+        self.shared.request(|state| state.requests.keyboard = Some(true));
+    }
+
+    fn hide_keyboard(&self) {
+        self.shared.request(|state| state.requests.keyboard = Some(false));
+    }
+
+    fn text_input_changed(&self, update: TextInputUpdate) {
+        self.shared.request(|state| state.text_input_changed(update));
     }
 
     fn set_ime_purpose(&self, _purpose: ImePurpose) {}
