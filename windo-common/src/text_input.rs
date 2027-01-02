@@ -24,7 +24,7 @@ use windo_core::window::{
 /// Whether enabling the input method is what shows the on-screen keyboard, which makes disabling
 /// it the only way there is to dismiss the keyboard. Elsewhere there is no keyboard to control,
 /// and the input method stays enabled.
-const IME_IS_KEYBOARD: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const IME_IS_KEYBOARD: bool = cfg!(target_os = "android");
 
 type RequestImeUpdate = dyn Fn(ImeRequest) -> Result<(), ImeRequestError> + Send + Sync;
 type ResetIme = dyn Fn() + Send + Sync;

@@ -151,6 +151,7 @@ mod app_state;
 mod event_loop;
 mod monitor;
 mod scene;
+mod text_input;
 mod view;
 mod view_controller;
 mod window;

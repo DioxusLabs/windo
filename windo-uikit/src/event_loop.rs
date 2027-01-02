@@ -4,13 +4,17 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, MainThreadMarker, msg_send};
 use objc2_core_foundation::{CFIndex, CFRunLoopActivity, kCFRunLoopDefaultMode};
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSValue};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDidBecomeActiveNotification,
+    NSValueUIGeometryExtensions, UIApplication, UIApplicationDidBecomeActiveNotification,
     UIApplicationDidEnterBackgroundNotification, UIApplicationDidFinishLaunchingNotification,
     UIApplicationDidReceiveMemoryWarningNotification, UIApplicationWillEnterForegroundNotification,
     UIApplicationWillResignActiveNotification, UIApplicationWillTerminateNotification,
-    UISceneDidDisconnectNotification, UISceneWillConnectNotification, UIScreen, UIWindowScene,
+    UIKeyboardDidChangeFrameNotification, UIKeyboardDidHideNotification,
+    UIKeyboardDidShowNotification, UIKeyboardFrameEndUserInfoKey,
+    UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
+    UIKeyboardWillShowNotification, UISceneDidDisconnectNotification,
+    UISceneWillConnectNotification, UIScreen, UIWindowScene,
 };
 use rwh_06::HasDisplayHandle;
 use tracing::debug_span;
@@ -138,6 +142,7 @@ pub struct EventLoop {
     _did_receive_memory_warning_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _scene_will_connect_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     _scene_did_disconnect_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    _keyboard_observers: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 6],
 
     _tracing_observers: Option<(MainRunLoopObserver, MainRunLoopObserver)>,
     _wakeup_observer: MainRunLoopObserver,
@@ -270,6 +275,32 @@ impl EventLoop {
             },
         );
 
+        // The on-screen keyboard, for `ApplicationHandler::keyboard_visibility_changed`. Every
+        // one of these says where the keyboard ends up, also when that is off the screen.
+        let _keyboard_observers = unsafe {
+            [
+                UIKeyboardWillShowNotification,
+                UIKeyboardDidShowNotification,
+                UIKeyboardWillHideNotification,
+                UIKeyboardDidHideNotification,
+                UIKeyboardWillChangeFrameNotification,
+                UIKeyboardDidChangeFrameNotification,
+            ]
+        }
+        .map(|name| {
+            create_observer(&center, name, move |notification| {
+                let _entered = debug_span!("UIKeyboardNotification").entered();
+                let frame = notification
+                    .userInfo()
+                    .and_then(|info| info.objectForKey(unsafe { UIKeyboardFrameEndUserInfoKey }))
+                    .and_then(|frame| frame.downcast::<NSValue>().ok());
+                if let Some(frame) = frame {
+                    // SAFETY: The end frame of the keyboard is documented to be a `CGRect`.
+                    app_state::keyboard_frame_changed(mtm, unsafe { frame.CGRectValue() });
+                }
+            })
+        });
+
         let main_loop = MainRunLoop::get(mtm);
         let mode = unsafe { kCFRunLoopDefaultMode }.unwrap();
 
@@ -334,6 +365,7 @@ impl EventLoop {
             _did_receive_memory_warning_observer,
             _scene_will_connect_observer,
             _scene_did_disconnect_observer,
+            _keyboard_observers,
             _tracing_observers,
             _wakeup_observer,
             _main_events_cleared_observer,
